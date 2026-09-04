@@ -52,18 +52,53 @@ async def test_sms_service_opt_out_handling(sms_service):
 
 @pytest.mark.asyncio
 async def test_sms_service_format_response():
-    """Test SMS response formatting."""
+    """Formatting strips markdown but does NOT cut a reply down to one segment.
+
+    Regression: replies longer than 160 chars used to be reduced to the first
+    sentence group that fit, which dropped the trailing follow-up question the
+    prompt puts last (tenant 3, 2026-09-04). Carriers concatenate segments, so the
+    only cap is MAX_SMS_LENGTH_LONG, applied at a sentence boundary.
+    """
     with patch('app.domain.services.chat_service.LLMOrchestrator'):
-        sms_service = SmsService(None)  # No session needed for formatting
+        sms_service = SmsService(AsyncMock())
 
-        # Test markdown removal
-        response = "This is **bold** and *italic* text"
-        formatted = sms_service._format_sms_response(response)
-        assert "**" not in formatted
-        assert "*" not in formatted
+        formatted = sms_service._format_sms_response("**Hello** there, _friend_!")
+        assert formatted == "Hello there, friend!"
 
-        # Test long message truncation
-        long_response = "A" * 200
-        formatted = sms_service._format_sms_response(long_response)
-        assert len(formatted) <= 160 or formatted.endswith("...")
+        # 214 chars, ends with the question — must survive intact
+        long_reply = (
+            "Lessons are $35 per class, which is about $140 per month. There is also a "
+            "one-time $60 registration fee. Which location works best for you: LA Fitness "
+            "Cypress, LA Fitness Langham Creek, or 24 Hour Fitness Spring?"
+        )
+        assert len(long_reply) > SmsService.MAX_SMS_LENGTH
+        assert sms_service._format_sms_response(long_reply) == long_reply
 
+        # Beyond the concatenation cap: trimmed at a sentence boundary, never mid-sentence
+        runaway = ("This sentence is here to pad the reply out. " * 45) + "Which day works best?"
+        assert len(runaway) > SmsService.MAX_SMS_LENGTH_LONG
+        trimmed = sms_service._format_sms_response(runaway)
+        assert len(trimmed) <= SmsService.MAX_SMS_LENGTH_LONG
+        assert trimmed.endswith("reply out.")
+
+        # No sentence boundary at all: hard cut with an ellipsis
+        blob = "x" * (SmsService.MAX_SMS_LENGTH_LONG + 50)
+        cut = sms_service._format_sms_response(blob)
+        assert len(cut) == SmsService.MAX_SMS_LENGTH_LONG and cut.endswith("...")
+
+        # A cut that lands on the separator must keep the sentence's own punctuation
+        # (regression: the split used to peel "." off into the separator token).
+        for pad in range(0, 60):
+            text = ("Lessons are held twice a week and each class is thirty minutes long.\n\n" * 22
+                    + "Registration is open now and spots fill quickly so book soon" + " x" * pad + ".\n\nWhich day works best for you?")
+            out = sms_service._format_sms_response(text)
+            assert out[-1] in ".!?", (pad, out[-40:])
+
+        # Smart punctuation is normalised so the reply stays GSM-7 (153-char segments)
+        assert sms_service._format_sms_response("Don\u2019t worry \u2014 it\u2019s fine\u2026") == "Don't worry - it's fine..."
+
+        # Any non-GSM character (emoji) halves the budget: cap at the UCS-2 limit
+        emoji_reply = ("Swim lessons are fun. " * 40) + "\U0001F30A Which day works best?"
+        assert len(emoji_reply) > SmsService.MAX_SMS_LENGTH_LONG_UCS2
+        ucs2 = sms_service._format_sms_response(emoji_reply)
+        assert len(ucs2) <= SmsService.MAX_SMS_LENGTH_LONG_UCS2 and ucs2.endswith("fun.")

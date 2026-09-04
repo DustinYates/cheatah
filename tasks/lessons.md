@@ -124,4 +124,32 @@ cascade — the fix then only removed *that* exception, not the structural trap.
    fewer stored `drip-{id}` messages than steps. Repair = reset `current_step` to the stored
    count, `status='active'`, reschedule via `_schedule_step` (scratch script existed 09-04).
 3. Log the provider's error body on rejection. "403 Forbidden" alone cost an hour of
-   diagnosis; `GET /v2/balance` = -$0.04 was the answer.
+   diagnosis; `GET /v2/balance` = -$0.04 was the answer (Telnyx code **20012**: "account
+   has been deactivated. It may be out of funds" — account-wide, every tenant).
+
+## "Answers and stops": the formatter, not the model, was dropping the question (2026-09-04)
+
+**Symptom (tenant 3):** SMS replies used to end with a follow-up question; now they answer
+and stop. Weekly stats confirmed it (Telnyx-assistant replies 90% question-ending → our
+app's replies 45-54%) after inbound SMS moved from the Telnyx assistant to our app on
+2026-08-26.
+
+**Root cause:** `_format_sms_response` kept only the first ≤160-char sentence group of any
+longer reply ("could be enhanced to send multiple" — it never was). The model DID ask the
+question (raw replies: 10/12 ended with "?", avg 196 chars); the send path cut it off. The
+stored message is the truncated one, so the conversation log looked exactly like what the
+customer got and nothing flagged it.
+
+**Rules:**
+1. When output quality "changed" without a prompt change, check what happens AFTER the
+   model: formatting, truncation, splitting. Reproduce with the real prompt + model on real
+   turns (scratchpad `sms_reply_eval.py` pattern: before/after, count `endswith("?")`).
+2. A silent single-segment SMS cap is a bug, not a feature — carriers concatenate to 1600
+   chars and the tenant's own templates are >160. Cap at `MAX_SMS_LENGTH_LONG`, at a
+   sentence boundary.
+3. Each channel prompt path (v1, v2 direct, v2 assembled) needs the same conversation-flow
+   rule; the chat channel had it, SMS never did. When a behaviour lives in a channel
+   instruction block, grep every `compose_prompt_*` for it.
+4. Know who answers each channel per tenant: `messages.metadata->>'source'`
+   (`telnyx_ai_assistant` = Telnyx replied, NULL = our app). A change in that mix is a
+   product-behaviour change even with zero prompt edits.

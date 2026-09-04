@@ -237,7 +237,7 @@ class PromptService:
             "- DO NOT ask for their phone number - you already have it since they texted you"
         )
 
-        return base_prompt + sms_instructions
+        return base_prompt + sms_instructions + self._sms_conversation_instructions()
 
     async def compose_prompt_voice(
         self, tenant_id: int | None, context: dict | None = None
@@ -475,6 +475,30 @@ Contact Information Collection:
 - Follow the progressive collection pattern described in your base instructions
 - Be helpful and friendly, never pushy or salesy
 - Prefer offering a callback over offering to email information"""
+
+    def _sms_conversation_instructions(self) -> str:
+        """Conversation-flow rules appended to every SMS reply prompt.
+
+        The web-chat prompt carries an explicit "keep the conversation flowing"
+        rule and the Telnyx voice/SMS assistant's instructions say "ask one
+        question at a time", but the SMS prompts never had either — so SMS replies
+        tended to answer and stop (tenant 3, 2026-09-04: only ~half of replies to a
+        customer ended with a question). Kept short and SMS-specific: one question,
+        never a dead end, but no forced question on a goodbye or a "not interested".
+        """
+        return """
+
+SMS CONVERSATION STYLE (applies to every reply):
+- First answer what they asked, in 1-3 short plain-text sentences.
+- Then keep the conversation going: end with ONE short question or a clear next step
+  (e.g. who it's for, what they're looking for, preferred days or location, or offering
+  the next step your instructions describe). Never send a dead-end reply that leaves
+  them nothing to answer.
+- Ask only ONE question per message. Do NOT repeat a question you already asked; if they
+  answered something else, answer that and move to the next question.
+- Exceptions: if they say they're not interested, ask to stop, or are just saying thanks
+  or goodbye, close warmly and briefly without a question.
+- No markdown, no bullet symbols. Complete sentences only - never end mid-thought."""
 
     async def compose_prompt_sms_qualification(
         self, tenant_id: int | None, context: dict | None = None
@@ -739,10 +763,13 @@ Generate ONLY the SMS message text, nothing else. No quotes, no explanation, jus
         if direct_prompt:
             logger.info(f"[PROMPT] Using direct sms_prompt for tenant {tenant_id}")
             critical_rules = await self._get_critical_base_rules_for_tenant(tenant_id)
-            return critical_rules + direct_prompt
+            return critical_rules + direct_prompt + self._sms_conversation_instructions()
 
         # Fall back to assembled prompt
-        return await self.compose_prompt_v2(tenant_id, channel="sms", context=context)
+        assembled = await self.compose_prompt_v2(tenant_id, channel="sms", context=context)
+        if assembled is None:
+            return None
+        return assembled + self._sms_conversation_instructions()
 
     async def _get_channel_prompt(self, tenant_id: int, prompt_key: str) -> str | None:
         """Get a direct channel prompt from config_json.

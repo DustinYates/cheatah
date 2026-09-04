@@ -46,7 +46,23 @@ class SmsService:
 
     # SMS constraints
     MAX_SMS_LENGTH = 160  # Standard SMS length
-    MAX_SMS_LENGTH_LONG = 1600  # For concatenated messages
+    # Telnyx rejects a message over 10 concatenated segments (error 40302):
+    # 10 x 153 chars for GSM-7 text, 10 x 67 once any non-GSM character (emoji,
+    # curly quote, em dash) forces UCS-2 encoding. Replies are trimmed to these caps.
+    MAX_SMS_LENGTH_LONG = 1530  # GSM-7, 10 segments
+    MAX_SMS_LENGTH_LONG_UCS2 = 670  # UCS-2, 10 segments
+
+    # GSM-7 basic + extension table. Anything outside it flips the whole message to
+    # UCS-2 (67 chars/segment instead of 153 — 2x the segments, 2x the cost).
+    _GSM7_CHARS = frozenset(
+        "@£$¥èéùìòÇ\nØø\rÅåΔ_ΦΓΛΩΠΨΣΘΞ\x1bÆæßÉ !\"#¤%&'()*+,-./0123456789:;<=>?"
+        "¡ABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÑÜ§¿abcdefghijklmnopqrstuvwxyzäöñüà^{}\\[~]|€"
+    )
+    # LLMs love smart punctuation; one curly apostrophe halves the segment budget.
+    _SMART_PUNCT = str.maketrans({
+        "\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"',
+        "\u2013": "-", "\u2014": "-", "\u2026": "...", "\u00a0": " ",
+    })
 
     def __init__(self, session: AsyncSession) -> None:
         """Initialize SMS service."""
@@ -571,30 +587,34 @@ class SmsService:
         # Trim whitespace
         response = response.strip()
         
-        # Split if too long (basic splitting)
-        if len(response) > self.MAX_SMS_LENGTH:
-            # Try to split at sentence boundaries
-            sentences = re.split(r'([.!?]\s+)', response)
-            parts = []
-            current_part = ""
-            
+        # Length cap. Carriers concatenate up to 10 segments into one message and
+        # the prompt already asks for 1-3 short sentences, so only genuinely runaway
+        # replies are cut - at a sentence boundary, so the reply still reads as
+        # complete. This used to cap at ONE segment (160 chars) by
+        # keeping only the first sentence group that fit, which silently dropped
+        # the end of any longer reply - usually the follow-up question, since the
+        # prompt puts it last. Customers saw the bot "answer and stop" (tenant 3,
+        # 2026-09-04) while the conversation log looked fine. The tenant's own
+        # drip/follow-up templates are 170-180 chars, so multi-segment is normal.
+        response = response.translate(self._SMART_PUNCT)
+        cap = (
+            self.MAX_SMS_LENGTH_LONG
+            if all(ch in self._GSM7_CHARS for ch in response)
+            else self.MAX_SMS_LENGTH_LONG_UCS2
+        )
+        if len(response) > cap:
+            # Lookbehind keeps the terminal punctuation on the sentence; only the
+            # whitespace run is the separator, so a cut never strips a final "." / "?".
+            sentences = re.split(r'(?<=[.!?])(\s+)', response)
+            kept = ""
             for sentence in sentences:
-                if len(current_part) + len(sentence) <= self.MAX_SMS_LENGTH:
-                    current_part += sentence
-                else:
-                    if current_part:
-                        parts.append(current_part.strip())
-                    current_part = sentence
-            
-            if current_part:
-                parts.append(current_part.strip())
-            
-            # If still too long, just truncate
-            if len(parts) == 0 or len(parts[0]) > self.MAX_SMS_LENGTH:
-                response = response[:self.MAX_SMS_LENGTH - 3] + "..."
-            else:
-                response = parts[0]  # Return first part (could be enhanced to send multiple)
-        
+                if len(kept) + len(sentence) > cap:
+                    break
+                kept += sentence
+            kept = kept.strip()
+            # No sentence boundary inside the cap: hard-cut with an ellipsis.
+            response = kept if kept else response[:cap - 3] + "..."
+
         return response
 
     async def _is_business_hours(self, sms_config: TenantSmsConfig) -> bool:

@@ -133,11 +133,19 @@ orphans deferred (needs Telnyx delivery logs to know who was actually texted).
       fixed connection-error misclassification, resume_check/retry-exhaustion stranding,
       status predicate on hand-back, tenant-1 "x" key over-match (→ prefix), hand-back
       failure visibility, missing scheduler tests, repair script, API validation, UI copy.
-- [ ] Deploy; then `scripts/repair_drip_enrollments.py --tenant 3 880 912 926 927 928 930 931 932 933 --apply`.
+- [x] Deployed rev `chattercheatah-00878-85c` (commit 20def9d) 15:31 UTC; /health 200, no
+      startup errors. Repaired the 9 enrollments (`scripts/repair_drip_enrollments.py`,
+      needs `CLOUD_TASKS_WORKER_URL`/`GCP_PROJECT_ID` env + local ADC): all back on their
+      true step, status active. Their immediate re-attempts hit the live 403 and took the
+      new path — 8× `{'status': 'deferred', 'reason': 'send_rejected', 'seconds': 900}`,
+      no cascade, next attempt 15:51 UTC. The provider now logs the real cause:
+      **Telnyx HTTP 403 code 20012 "The request cannot be fulfilled because your account
+      has been deactivated. It may be out of funds."**
 
 ### Not fixable in code (needs Dustin)
-- **Telnyx account balance is -$0.04 with credit limit $0.00** → every outbound SMS for
-  every tenant gets HTTP 403 since 13:00 UTC 2026-09-04. Add funds / enable auto-recharge.
+- **Telnyx account is deactivated (balance -$0.04, credit limit $0.00; error 20012)** →
+  every outbound SMS for every tenant gets HTTP 403 since 13:00 UTC 2026-09-04. Add funds /
+  reactivate / enable auto-recharge in the Telnyx portal.
   Pending sends (lead 4936 follow-up, repaired drips) self-retry every 15 min after deploy.
 - Tenant 1 has `followup_initial_message = "you rang?"` and a template keyed `"x"` — with
   templates now authoritative, an email lead for ConvoPro with an unmatched subject would
@@ -146,3 +154,26 @@ orphans deferred (needs Telnyx delivery logs to know who was actually texted).
   tenant 1's) instead of 2883082129355310357 — calls worked yesterday, but it's drift.
 - Tenants 1 and 2 both have dustin.yates143@gmail.com as Gmail → every Gmail push for it
   errors "Multiple rows were found" (`email_webhooks` / `process_gmail_notification`).
+
+### Second report (same tenant, same day): "it used to ask questions, now it answers and stops"
+- [x] Who answers SMS: until 2026-08-26 13:01 UTC customers' texts were answered by the
+      **Telnyx AI assistant** (003_BSSCypressSpring_NewCustomers; ~90% of replies ended
+      with a question) and our app never saw them (number/profile drift). The Aug 26
+      re-binding + c0d0da9 routed inbound texts to OUR app (Gemini + tenant 3's direct
+      `sms_prompt`); Telnyx assistant SMS transcripts stop that day, our replies end with a
+      question only 45-54% of the time. (Same commit also fixed the MultipleResultsFound
+      crash that had been forcing follow-ups onto the template path — which is why the
+      templates "used to work": 100% template through Aug 24, 100% LLM from Aug 31.)
+- [x] Cause 1 (dominant): `SmsService._format_sms_response` cut every reply to the first
+      sentence group ≤160 chars and dropped the rest — usually the trailing question.
+      Live-model eval on 12 real customer turns: raw replies ended with "?" 10/12 but
+      averaged 196 chars, so the question was being chopped before send. Now capped at
+      `MAX_SMS_LENGTH_LONG` (1600, carrier-concatenated) at a sentence boundary.
+- [x] Cause 2: no "keep the conversation flowing" rule on any SMS prompt path (chat has
+      one; the Telnyx assistant says "ask one question at a time"). Added
+      `PromptService._sms_conversation_instructions()` to v1, v2-direct and v2-assembled
+      SMS prompts. Eval after: 10/12 end with "?", avg 143 chars (max 215); the two
+      exceptions are the intended "not interested" close and a mid-message question.
+- [x] Tests: `test_prompt_service_sms_flow.py` (5), `test_sms_service.py` formatter test
+      rewritten to the new contract.
+- [ ] Deploy + post-deploy check of reply lengths / question rate once Telnyx has funds.

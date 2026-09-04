@@ -176,4 +176,5 @@ orphans deferred (needs Telnyx delivery logs to know who was actually texted).
       exceptions are the intended "not interested" close and a mid-message question.
 - [x] Tests: `test_prompt_service_sms_flow.py` (5), `test_sms_service.py` formatter test
       rewritten to the new contract.
-- [ ] Deploy + post-deploy check of reply lengths / question rate once Telnyx has funds.
+- [x] Deployed rev `chattercheatah-00879-rfm` (commit f33e581); /health 200. Post-deploy check of
+      reply lengths / question rate is only possible once Telnyx has funds (sends 403 today).

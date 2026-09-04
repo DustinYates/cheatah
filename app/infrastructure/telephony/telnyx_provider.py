@@ -131,6 +131,13 @@ class TelnyxSmsProvider(SmsProviderProtocol):
                     )
                     await asyncio.sleep(wait)
                 else:
+                    # Surface Telnyx's own error code/detail — the HTTPStatusError
+                    # message is just "403 Forbidden", which hides account-level
+                    # causes (out of funds, disabled profile, 10DLC) from the logs.
+                    logger.error(
+                        f"Telnyx rejected SMS to {to} from {from_} "
+                        f"(HTTP {e.response.status_code}, code={err_code}): {err_detail}"
+                    )
                     raise
         else:
             raise last_exc  # type: ignore[misc]

@@ -4,6 +4,8 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Any
 
+import httpx
+
 # Telnyx error code for "Destination banned" — returned when the recipient has
 # opted out / been suppressed at the carrier level. Carriers/Telnyx handle STOP
 # at the messaging-profile level and reject (or accept-then-fail) every further
@@ -34,6 +36,36 @@ def is_opt_out_send_error(code: str | None, detail: str | None) -> bool:
         d = detail.lower()
         return any(m in d for m in _OPT_OUT_ERROR_MARKERS)
     return False
+
+
+# Send failures that PROVE the message never reached the provider, so a retry can't
+# double-text: an error status (the Messages API only queues on 2xx) or a failure
+# raised before any request bytes were written (DNS/TCP/TLS/pool acquisition).
+# Everything else — ReadTimeout, WriteError, RemoteProtocolError… — is AMBIGUOUS:
+# the request may have been received and the SMS sent even though we got no
+# usable response, so callers must NOT resend on those.
+UNDELIVERED_SEND_ERRORS: tuple[type[BaseException], ...] = (
+    httpx.HTTPStatusError,
+    httpx.ConnectError,
+    httpx.ConnectTimeout,
+    httpx.PoolTimeout,
+)
+
+# How long to wait before re-attempting a send that provably did not go out. Long
+# enough not to hammer a provider that is down (account out of funds, outage),
+# short enough that a message is only nudged by minutes once it recovers. Callers
+# schedule the re-attempt themselves (a fresh task) instead of relying on a Cloud
+# Tasks retry of the invoking task, so a multi-day outage can't exhaust the
+# queue's retry budget and strand the message.
+UNDELIVERED_SEND_RETRY_SECONDS = 15 * 60
+
+
+def describe_send_error(err: BaseException) -> str:
+    """One-line classification of an undelivered-send error for logs."""
+    if isinstance(err, httpx.HTTPStatusError):
+        status_code = err.response.status_code if err.response is not None else "?"
+        return f"Telnyx HTTP {status_code}"
+    return f"{type(err).__name__}: {err}"
 
 
 class RecipientOptedOutError(Exception):

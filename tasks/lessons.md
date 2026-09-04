@@ -85,3 +85,43 @@ If the text/source is Telnyx's, OUR code did not send it — look outside the ap
 **Fix:** `app/domain/services/opt_out_reconciler.py` (idempotent `reconcile_carrier_opt_out`)
 called from 3 detection points: ingested confirmation text (`ai-call-complete`), blocked
 send (`RecipientOptedOutError` in drip + followup), and `message.failed` 40300 webhook.
+
+---
+
+## Configured templates were unreachable behind an LLM-first branch (2026-09-04)
+
+**Symptom (tenant 3):** "Lead responder going off script — it isn't using my auto-reply
+templates." Every initial follow-up SMS was LLM text ("Hi! I'm the automated assistant
+for…") even though six subject templates were configured in Settings → SMS.
+
+**Root cause:** `followup_worker` did `try: LLM compose … except: use templates`. The
+composer swallows its own errors, so the `except` never ran and the template branch was
+dead code from the day the LLM path was added (3e823fe). Templates only ever set the
+*delay*. Nothing failed, no log said "template ignored" — it just quietly did the wrong thing.
+
+**Rules:**
+1. Configuration the UI lets a tenant set MUST be the first thing consulted. An LLM (or
+   any "smart" default) is the fallback for *no config*, never the primary path with
+   config as the fallback.
+2. "Fallback on exception" ordering is a smell when the primary swallows exceptions —
+   check whether the fallback is reachable at all.
+3. When two code paths interpret the same setting (scheduler delay vs worker message),
+   share ONE resolver so they can't disagree (`followup_templates.py`).
+
+## Cascade trap, second bite: send rejection ≠ step consumed (2026-09-04)
+
+The drip step CAS commits BEFORE the send. A Telnyx rejection (account balance
+went negative → HTTP 403 on every send) raised → 500 → Cloud Tasks retry → the retry
+found `current_step` already bumped and sent the NEXT step → 9 enrollments were walked to
+"completed" in minutes with nothing delivered. Same shape as the 2026-05-22 datetime
+cascade — the fix then only removed *that* exception, not the structural trap.
+
+**Rules:**
+1. Any claim-before-send path must hand the claim back on a *definitive* rejection
+   (`HTTPStatusError`) before re-raising, and must NOT re-raise on an *ambiguous* failure
+   (timeout) — mirror `followup_worker` / `DripCampaignService._unclaim_step`.
+2. When an outage hits, check for burned enrollments: `drip_enrollments` completed with
+   fewer stored `drip-{id}` messages than steps. Repair = reset `current_step` to the stored
+   count, `status='active'`, reschedule via `_schedule_step` (scratch script existed 09-04).
+3. Log the provider's error body on rejection. "403 Forbidden" alone cost an hour of
+   diagnosis; `GET /v2/balance` = -$0.04 was the answer.

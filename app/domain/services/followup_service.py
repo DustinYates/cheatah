@@ -6,6 +6,10 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.domain.services.followup_templates import (
+    resolve_followup_template,
+    template_delay_minutes,
+)
 from app.infrastructure.cloud_tasks import CloudTasksClient
 from app.persistence.models.lead import Lead
 from app.persistence.models.tenant_sms_config import TenantSmsConfig
@@ -125,26 +129,21 @@ class FollowUpService:
         if not await self.should_schedule_followup(tenant_id, lead):
             return None
 
-        # Get delay from config (check for subject-specific delay first)
+        # Delay: the template that will be sent (same resolver the worker uses to
+        # pick the message) may carry its own delay; otherwise the global setting.
         config = await self._get_sms_config(tenant_id)
         delay_minutes = self.DEFAULT_DELAY_MINUTES
         if config and config.settings:
-            # Check for subject-specific delay based on email subject
-            email_subject = lead.extra_data.get("email_subject", "") if lead.extra_data else ""
-            subject_templates = config.settings.get("followup_subject_templates", {})
-
-            subject_specific_delay = None
-            if email_subject and subject_templates:
-                for prefix, template_data in subject_templates.items():
-                    if email_subject.lower().startswith(prefix.lower()):
-                        # Support both old format (string) and new format (dict with message/delay)
-                        if isinstance(template_data, dict):
-                            subject_specific_delay = template_data.get("delay_minutes")
-                        break
-
-            if subject_specific_delay is not None:
-                delay_minutes = subject_specific_delay
-                logger.info(f"Using subject-specific delay of {delay_minutes} minutes for lead {lead_id}")
+            template_key, template_data = resolve_followup_template(
+                config.settings, lead.extra_data
+            )
+            template_delay = template_delay_minutes(template_data)
+            if template_delay is not None:
+                delay_minutes = template_delay
+                logger.info(
+                    f"Using template '{template_key}' delay of {delay_minutes} minutes "
+                    f"for lead {lead_id}"
+                )
             else:
                 # Fall back to global delay setting
                 delay_minutes = config.settings.get("followup_delay_minutes", self.DEFAULT_DELAY_MINUTES)

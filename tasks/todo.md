@@ -88,3 +88,61 @@ promise_fulfillment dedup — fail identically on baseline), 318 passed (314 + m
 
 NOT deployed — needs a Cloud Run deploy to take effect. Backfill of the ~16 existing
 orphans deferred (needs Telnyx delivery logs to know who was actually texted).
+
+---
+
+## 2026-09-04 — Tenant 3: "lead responder going off script" + Telnyx 403 outage
+
+### Findings
+- [x] Initial follow-up SMS ignores the tenant's Auto-Reply Templates: `followup_worker`
+      calls the LLM composer FIRST and only falls back to `_generate_initial_message`
+      (the template reader) if the LLM call *raises* — which it never does, because
+      `compose_followup_message` swallows its own errors. Templates have only ever
+      driven the *delay* (since 3e823fe, 2026-01-06). All 18 recent T3 follow-ups were
+      LLM text ("Hi! I'm the automated assistant for…").
+- [x] Since 13:00 UTC today every outbound SMS (follow-up + drip) is rejected by Telnyx
+      with HTTP 403. Shared Telnyx account balance is **-$0.04 / credit limit $0.00**
+      → account-wide, every tenant. Not a code bug; needs funds/auto-recharge.
+- [x] Drip cascade on rejected sends: the step CAS is committed BEFORE the send, so a
+      send that raises → 500 → Cloud Tasks retry → *next* step. 9 T3 enrollments were
+      burned to "completed" today with nothing delivered (880, 912, 926–928, 930–933).
+- [x] Provider never logs the Telnyx error body on non-opt-out rejections → 403 was
+      undiagnosable from logs.
+
+### Plan
+- [x] Follow-up: configured templates first (subject *prefix* match after stripping
+      Re:/Fwd:, longest phrase wins → `__{source}_default` → global
+      `followup_initial_message`), LLM only when nothing is configured. One shared
+      resolver (`followup_templates.py`) used by both the delay lookup and the worker.
+- [x] Drip: on an undelivered send (Telnyx error status, or connection never made) hand
+      the step back (`_unclaim_step`, status-agnostic, returns bool) and self-schedule a
+      fresh advance task in 15 min (`UNDELIVERED_SEND_RETRY_SECONDS`) — not a Cloud Tasks
+      retry of the invoking task (a resume_check retry would skip; a long outage would
+      exhaust the queue budget). Ambiguous failures (read timeout…) keep the claim and
+      continue as "uncertain". Follow-up worker mirrors this (release lease + fresh task).
+- [x] Provider: log Telnyx error code/detail on every rejected send;
+      `UNDELIVERED_SEND_ERRORS` / `describe_send_error` shared in `telephony/base.py`.
+- [x] SMS settings API validates templates (blank message / blank key / delay range) so an
+      unusable template can't be saved and then "not used". UI copy now says "starts
+      with", states the precedence, and exposes the default (no-template) message.
+- [x] Tests: `test_followup_templates.py` (16), `test_followup_worker.py` (+9),
+      `test_drip_advance_step.py` (13), `test_followup_service_delay.py` (6). Full suite
+      364 passed; the 4 failures are the pre-existing ones (3× send_registration_link,
+      1× promise_fulfillment dedup) that fail identically on baseline.
+- [x] Adversarial review workflow (4 lenses → 17 findings → 2 verifiers each → critic):
+      fixed connection-error misclassification, resume_check/retry-exhaustion stranding,
+      status predicate on hand-back, tenant-1 "x" key over-match (→ prefix), hand-back
+      failure visibility, missing scheduler tests, repair script, API validation, UI copy.
+- [ ] Deploy; then `scripts/repair_drip_enrollments.py --tenant 3 880 912 926 927 928 930 931 932 933 --apply`.
+
+### Not fixable in code (needs Dustin)
+- **Telnyx account balance is -$0.04 with credit limit $0.00** → every outbound SMS for
+  every tenant gets HTTP 403 since 13:00 UTC 2026-09-04. Add funds / enable auto-recharge.
+  Pending sends (lead 4936 follow-up, repaired drips) self-retry every 15 min after deploy.
+- Tenant 1 has `followup_initial_message = "you rang?"` and a template keyed `"x"` — with
+  templates now authoritative, an email lead for ConvoPro with an unmatched subject would
+  get "you rang?". Clear/replace it in Settings → SMS.
+- Tenant 3's number +12817679141 has voice `connection_id` 2874870294063875315 ("spanish",
+  tenant 1's) instead of 2883082129355310357 — calls worked yesterday, but it's drift.
+- Tenants 1 and 2 both have dustin.yates143@gmail.com as Gmail → every Gmail push for it
+  errors "Multiple rows were found" (`email_webhooks` / `process_gmail_notification`).

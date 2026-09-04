@@ -582,7 +582,7 @@ export default function SmsSettings() {
                 <span className="sms-toggle__label">SMS follow-up enabled</span>
               </label>
               <p className="sms-field__description">
-                When enabled, an SMS will be sent to leads captured from emails that match the configured templates.
+                When enabled, leads captured from email get a text: the Auto-Reply Template whose phrase matches the email subject; otherwise the default message below; otherwise an AI-written message.
               </p>
             </div>
 
@@ -592,7 +592,7 @@ export default function SmsSettings() {
                 <div className="sms-field">
                   <label className="sms-field__label">Auto-Reply Templates</label>
                   <p className="sms-field__hint" style={{ marginBottom: '0.75rem' }}>
-                    Set up automatic SMS replies for emails. Each template triggers when an email subject contains the phrase you specify.
+                    Set up automatic SMS replies for emails. Each template triggers when an email subject starts with the phrase you specify (Re:/Fwd: prefixes are ignored).
                   </p>
 
                   {(!settings.followup_subject_templates || Object.keys(settings.followup_subject_templates).length === 0) ? (
@@ -604,7 +604,7 @@ export default function SmsSettings() {
                       {Object.entries(settings.followup_subject_templates).map(([subject, templateData]) => (
                         <div key={subject} className="sms-template-item">
                           <div className="sms-template-header">
-                            <span className="sms-template-subject">Emails containing "{subject}"</span>
+                            <span className="sms-template-subject">Emails starting with "{subject}"</span>
                             <span className="sms-template-delay">Sends after {getTemplateDelay(templateData)} min</span>
                             <div className="sms-template-actions">
                               <button
@@ -632,7 +632,7 @@ export default function SmsSettings() {
                   <div className="sms-template-form">
                     <h4 className="sms-template-form__title">{editingTemplate ? 'Edit Template' : 'Add New Template'}</h4>
                     <div className="sms-field">
-                      <label className="sms-field__label" htmlFor="template-subject">Match emails containing</label>
+                      <label className="sms-field__label" htmlFor="template-subject">Match emails starting with</label>
                       <input
                         ref={templateSubjectInputRef}
                         id="template-subject"
@@ -705,6 +705,22 @@ export default function SmsSettings() {
                       )}
                     </div>
                   </div>
+                </div>
+
+                {/* Default message when no template matches */}
+                <div className="sms-field">
+                  <label className="sms-field__label" htmlFor="followup-default-message">Default message (no template matched)</label>
+                  <textarea
+                    id="followup-default-message"
+                    className="sms-textarea"
+                    value={settings.followup_initial_message || ''}
+                    onChange={(e) => updateSetting('followup_initial_message', e.target.value)}
+                    placeholder="Leave blank to let the AI write the first message"
+                    rows={3}
+                  />
+                  <p className="sms-field__hint">
+                    Sent when no Auto-Reply Template matches the lead. Use {'{first_name}'} or {'{name}'} as placeholders. Leave blank to let the AI write it.
+                  </p>
                 </div>
               </>
             )}

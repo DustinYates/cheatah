@@ -745,8 +745,9 @@ async def trigger_followup(
 ) -> TriggerFollowUpResponse:
     """Trigger an immediate follow-up SMS for a lead.
 
-    Sends a follow-up SMS to the lead using the configured telephony provider
-    and the Gemini LLM for intelligent responses.
+    Sends a follow-up SMS to the lead using the configured telephony provider.
+    The message is the tenant's matching Auto-Reply Template (Settings → SMS),
+    else the default follow-up message, else an LLM-composed message.
 
     The lead must:
     - Have a phone number

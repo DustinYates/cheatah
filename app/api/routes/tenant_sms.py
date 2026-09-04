@@ -3,7 +3,7 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,9 +20,27 @@ router = APIRouter()
 # Request/Response Models
 
 class SubjectTemplate(BaseModel):
-    """Template for a specific email subject prefix."""
+    """Template for a specific email subject prefix.
+
+    Validated on save so a template that the follow-up resolver would silently
+    ignore (blank message, negative delay) can't be stored and then "not used".
+    """
     message: str
     delay_minutes: int = 5
+
+    @field_validator("message")
+    @classmethod
+    def _message_not_blank(cls, v: str) -> str:
+        if not v or not v.strip():
+            raise ValueError("Template message cannot be blank")
+        return v
+
+    @field_validator("delay_minutes")
+    @classmethod
+    def _delay_in_range(cls, v: int) -> int:
+        if v < 0 or v > 24 * 60:
+            raise ValueError("delay_minutes must be between 0 and 1440")
+        return v
 
 
 def normalize_subject_templates(raw_templates: dict | None) -> dict[str, SubjectTemplate] | None:
@@ -97,7 +115,7 @@ class UpdateSmsSettingsRequest(BaseModel):
     followup_sources: list[str] = ["email", "voice_call", "sms"]
     followup_initial_message: str | None = None
     # Subject-specific templates for email follow-ups
-    # Maps email subject prefix to {message, delay_minutes}
+    # Maps email subject prefix (or "__{source}_default") to {message, delay_minutes}
     followup_subject_templates: dict[str, SubjectTemplate] | None = None
     # Lead notification settings
     lead_notification_enabled: bool = False
@@ -106,6 +124,22 @@ class UpdateSmsSettingsRequest(BaseModel):
     lead_notification_quiet_hours_enabled: bool = True
     # Admin-only: update assigned phone number
     phone_number: str | None = None
+
+    @field_validator("followup_subject_templates")
+    @classmethod
+    def _template_keys_not_blank(
+        cls, v: dict[str, SubjectTemplate] | None
+    ) -> dict[str, SubjectTemplate] | None:
+        """Trim subject phrases and reject blank ones — a blank key can never match."""
+        if v is None:
+            return None
+        cleaned: dict[str, SubjectTemplate] = {}
+        for key, template in v.items():
+            phrase = (key or "").strip()
+            if not phrase:
+                raise ValueError("Template subject phrase cannot be blank")
+            cleaned[phrase] = template
+        return cleaned
 
 
 class InitiateOutreachRequest(BaseModel):

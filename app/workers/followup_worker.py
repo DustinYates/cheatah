@@ -5,7 +5,6 @@ from datetime import datetime, time, timedelta, timezone
 from typing import Annotated, Any
 from zoneinfo import ZoneInfo
 
-import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel
 from sqlalchemy import select, text
@@ -14,8 +13,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.domain.services.conversation_service import ConversationService
 from app.domain.services.dnc_service import DncService
 from app.domain.services.followup_message_service import FollowUpMessageService
+from app.domain.services.followup_templates import (
+    render_followup_message,
+    resolve_followup_template,
+    template_message,
+)
 from app.domain.services.opt_in_service import OptInService
-from app.infrastructure.telephony.base import RecipientOptedOutError
+from app.infrastructure.telephony.base import (
+    UNDELIVERED_SEND_ERRORS,
+    UNDELIVERED_SEND_RETRY_SECONDS,
+    RecipientOptedOutError,
+    describe_send_error,
+)
 from app.infrastructure.telephony.factory import TelephonyProviderFactory
 from app.persistence.database import get_db
 from app.persistence.models.lead import Lead
@@ -205,17 +214,26 @@ async def process_followup_task(
         lead.conversation_id = conversation.id  # Update primary conversation link
         await db.commit()
 
-        # Generate initial follow-up message using LLM
-        followup_msg_service = FollowUpMessageService(db)
-        try:
-            initial_message = await followup_msg_service.compose_followup_message(
-                tenant_id=payload.tenant_id,
-                lead=lead,
-            )
-            logger.info(f"LLM-generated follow-up message for lead {payload.lead_id}")
-        except Exception as e:
-            logger.warning(f"LLM follow-up failed for lead {payload.lead_id}, using fallback: {e}")
-            initial_message = _generate_initial_message(lead, sms_config)
+        # Compose the initial message. A template the tenant configured (Settings →
+        # SMS → Auto-Reply Templates, or the global follow-up message) always wins;
+        # the LLM only composes when nothing is configured for this lead. The order
+        # used to be reversed — LLM first, templates only if the LLM call raised —
+        # and since the composer swallows its own errors, the template branch was
+        # unreachable and tenants' templates were silently ignored.
+        initial_message = _configured_initial_message(lead, sms_config)
+        if initial_message is None:
+            followup_msg_service = FollowUpMessageService(db)
+            try:
+                initial_message = await followup_msg_service.compose_followup_message(
+                    tenant_id=payload.tenant_id,
+                    lead=lead,
+                )
+                logger.info(f"LLM-generated follow-up message for lead {payload.lead_id}")
+            except Exception as e:
+                logger.warning(
+                    f"LLM follow-up failed for lead {payload.lead_id}, using default: {e}"
+                )
+                initial_message = _default_initial_message(lead)
 
         # Build status callback URL based on provider
         status_callback_url = None
@@ -226,8 +244,9 @@ async def process_followup_task(
         # Send SMS via the configured provider. The failure handling below is built
         # around one rule: NEVER double-text a customer. It splits failures by what
         # we can prove about delivery:
-        #   • opted-out / Telnyx error response → message was NOT delivered → safe to
-        #     release the lease and let Cloud Tasks retry a real send (single send).
+        #   • opted-out / Telnyx error response / connection never established →
+        #     message was NOT delivered → safe to release the lease and let Cloud
+        #     Tasks retry a real send (single send).
         #   • ambiguous failure (timeout / connection drop) → Telnyx may have already
         #     sent it → do NOT retry; mark sent and flag for manual verification.
         try:
@@ -253,20 +272,30 @@ async def process_followup_task(
             )
             await _release_followup_lease(db, payload.tenant_id, payload.lead_id)
             return {"status": "skipped", "reason": "opted_out"}
-        except httpx.HTTPStatusError as http_err:
-            # Telnyx returned an error response (4xx/5xx). The Messages API only
-            # queues a message on a 2xx, so an error status means it was rejected and
-            # NOT delivered. Release the lease so the Cloud Tasks retry can re-send —
-            # this cannot double-text because nothing went out. (5xx was already
-            # retried 3x inside the provider, so this is a persistent failure.)
-            status_code = (
-                http_err.response.status_code if http_err.response is not None else "?"
-            )
+        except UNDELIVERED_SEND_ERRORS as send_err:
+            # Telnyx returned an error response (4xx/5xx — the Messages API only
+            # queues on 2xx; 5xx was already retried 3x inside the provider), or the
+            # connection was never established (DNS/TCP/TLS/pool). Either way the
+            # message provably did NOT go out, so release the lease and re-send —
+            # it cannot double-text. The re-attempt is a fresh task we schedule
+            # ourselves (like the quiet-hours deferral) rather than a Cloud Tasks
+            # retry of this one: followup_scheduled=True blocks any automatic
+            # reschedule, so a provider outage longer than the queue's retry budget
+            # would otherwise strand the follow-up for good. Only if that
+            # scheduling fails do we fall back to re-raising for a queue retry.
             logger.warning(
                 f"Follow-up send to {payload.phone_number} (lead {payload.lead_id}) "
-                f"rejected by Telnyx (HTTP {status_code}); releasing lease for retry"
+                f"not delivered ({describe_send_error(send_err)}); releasing lease "
+                f"and retrying in {UNDELIVERED_SEND_RETRY_SECONDS}s"
             )
             await _release_followup_lease(db, payload.tenant_id, payload.lead_id)
+            retry_task = await _schedule_followup_task(payload, UNDELIVERED_SEND_RETRY_SECONDS)
+            if retry_task:
+                return {
+                    "status": "deferred",
+                    "reason": "send_rejected",
+                    "deferred_seconds": UNDELIVERED_SEND_RETRY_SECONDS,
+                }
             raise
         except Exception:
             # Ambiguous failure (timeout, connection reset, unexpected error): Telnyx
@@ -403,60 +432,34 @@ async def _release_followup_lease(db: AsyncSession, tenant_id: int, lead_id: int
         )
 
 
-def _generate_initial_message(lead: Lead, sms_config: TenantSmsConfig) -> str:
-    """Generate the initial follow-up message.
+def _configured_initial_message(lead: Lead, sms_config: TenantSmsConfig) -> str | None:
+    """The tenant-configured follow-up message for this lead, or None if none applies.
 
-    Uses subject-specific template if available, then custom template, otherwise contextual message.
+    Precedence: subject-phrase template → ``__{source}_default`` template → global
+    ``followup_initial_message``. Placeholders ``{name}`` / ``{first_name}`` are
+    filled from the lead.
     """
+    sms_settings = sms_config.settings if isinstance(sms_config.settings, dict) else {}
+
+    template_key, template_data = resolve_followup_template(sms_settings, lead.extra_data)
+    template = template_message(template_data)
+    if template:
+        logger.info(f"Using configured follow-up template '{template_key}' for lead {lead.id}")
+        return render_followup_message(template, lead.name)
+
+    global_template = sms_settings.get("followup_initial_message")
+    if isinstance(global_template, str) and global_template.strip():
+        logger.info(f"Using global follow-up template for lead {lead.id}")
+        return render_followup_message(global_template, lead.name)
+
+    return None
+
+
+def _default_initial_message(lead: Lead) -> str:
+    """Last-resort message when nothing is configured and the LLM composer fails."""
     lead_name = lead.name or ""
     first_name = lead_name.split()[0] if lead_name else ""
-
-    # Check for subject-specific template first (for email leads)
-    email_subject = lead.extra_data.get("email_subject", "") if lead.extra_data else ""
-    if email_subject and sms_config.settings:
-        subject_templates = sms_config.settings.get("followup_subject_templates", {})
-        for prefix, template_data in subject_templates.items():
-            if email_subject.lower().startswith(prefix.lower()):
-                # Support both old format (string) and new format (dict with message/delay)
-                if isinstance(template_data, dict):
-                    template = template_data.get("message", "")
-                else:
-                    template = template_data  # Legacy string format
-                if template:
-                    message = template.replace("{name}", lead_name or "there")
-                    message = message.replace("{first_name}", first_name or "there")
-                    logger.info(f"Using subject-specific template for prefix: {prefix}")
-                    return message
-
-    # Check for source-specific template (e.g., __voice_call_default, __chatbot_default)
     source = lead.extra_data.get("source") if lead.extra_data else None
-    if source and sms_config.settings:
-        subject_templates = sms_config.settings.get("followup_subject_templates", {})
-        source_key = f"__{source}_default"
-        template_data = subject_templates.get(source_key)
-        if template_data:
-            if isinstance(template_data, dict):
-                template = template_data.get("message", "")
-            else:
-                template = template_data
-            if template:
-                message = template.replace("{name}", lead_name or "there")
-                message = message.replace("{first_name}", first_name or "there")
-                logger.info(f"Using source-specific template for source: {source}")
-                return message
-
-    # Check for global custom template in settings
-    custom_template = None
-    if sms_config.settings:
-        custom_template = sms_config.settings.get("followup_initial_message")
-
-    if custom_template:
-        # Template variable substitution
-        message = custom_template.replace("{name}", lead_name or "there")
-        message = message.replace("{first_name}", first_name or "there")
-        return message
-
-    # Default contextual message based on source
 
     if source == "voice_call":
         if first_name:
@@ -515,25 +518,16 @@ async def _check_quiet_hours_and_defer(
         f"Deferring follow-up for lead {payload.lead_id} by {delay_seconds}s"
     )
 
-    # Reschedule via Cloud Tasks
-    from app.infrastructure.cloud_tasks import CloudTasksClient
-
-    worker_base_url = settings.cloud_tasks_worker_url
-    if worker_base_url and worker_base_url.endswith("/process-sms"):
-        worker_base_url = worker_base_url[:-12]
-    task_url = f"{worker_base_url.rstrip('/')}/followup" if worker_base_url else None
-
+    task_url = _followup_task_url()
     if not task_url:
         logger.error("Cannot defer follow-up: cloud_tasks_worker_url not configured")
         return {"status": "skipped", "reason": "cannot_defer_no_worker_url"}
 
-    cloud_tasks = CloudTasksClient()
-    await cloud_tasks.create_task_async(
-        payload={
-            "tenant_id": payload.tenant_id,
-            "lead_id": payload.lead_id,
-            "phone_number": payload.phone_number,
-        },
+    # Reschedule via Cloud Tasks (a failure here propagates → the task is retried)
+    from app.infrastructure.cloud_tasks import CloudTasksClient
+
+    await CloudTasksClient().create_task_async(
+        payload=_followup_task_payload(payload),
         url=task_url,
         delay_seconds=delay_seconds,
     )
@@ -543,3 +537,41 @@ async def _check_quiet_hours_and_defer(
         "reason": "quiet_hours",
         "deferred_seconds": delay_seconds,
     }
+
+
+def _followup_task_url() -> str | None:
+    """The /followup worker URL derived from the configured Cloud Tasks worker URL."""
+    worker_base_url = settings.cloud_tasks_worker_url
+    if not worker_base_url:
+        return None
+    if worker_base_url.endswith("/process-sms"):
+        worker_base_url = worker_base_url[:-12]
+    return f"{worker_base_url.rstrip('/')}/followup"
+
+
+def _followup_task_payload(payload: FollowUpTaskPayload) -> dict[str, Any]:
+    return {
+        "tenant_id": payload.tenant_id,
+        "lead_id": payload.lead_id,
+        "phone_number": payload.phone_number,
+    }
+
+
+async def _schedule_followup_task(payload: FollowUpTaskPayload, delay_seconds: int) -> str | None:
+    """Schedule a fresh /followup task for this lead. Returns the task name, or None
+    if it could not be scheduled (caller decides how to fall back)."""
+    task_url = _followup_task_url()
+    if not task_url:
+        logger.error("Cannot schedule follow-up retry: cloud_tasks_worker_url not configured")
+        return None
+    from app.infrastructure.cloud_tasks import CloudTasksClient
+
+    try:
+        return await CloudTasksClient().create_task_async(
+            payload=_followup_task_payload(payload),
+            url=task_url,
+            delay_seconds=delay_seconds,
+        )
+    except Exception as e:
+        logger.error(f"Failed to schedule follow-up retry for lead {payload.lead_id}: {e}")
+        return None

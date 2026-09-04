@@ -11,7 +11,12 @@ from app.domain.services.dnc_service import DncService
 from app.domain.services.drip_message_service import DripMessageService
 from app.domain.services.opt_in_service import OptInService
 from app.infrastructure.cloud_tasks import CloudTasksClient
-from app.infrastructure.telephony.base import RecipientOptedOutError
+from app.infrastructure.telephony.base import (
+    UNDELIVERED_SEND_ERRORS,
+    UNDELIVERED_SEND_RETRY_SECONDS,
+    RecipientOptedOutError,
+    describe_send_error,
+)
 from app.infrastructure.telephony.factory import TelephonyProviderFactory
 from app.persistence.models.drip_campaign import DripCampaign, DripCampaignStep, DripEnrollment
 from app.persistence.models.tenant_sms_config import TenantSmsConfig
@@ -23,6 +28,10 @@ from app.persistence.repositories.lead_repository import LeadRepository
 from app.settings import settings
 
 logger = logging.getLogger(__name__)
+
+# Delay before re-attempting a drip step whose send provably did not go out
+# (Telnyx error response / connection never made). Each attempt re-checks quiet hours.
+SEND_RETRY_DELAY_SECONDS = UNDELIVERED_SEND_RETRY_SECONDS
 
 
 def _naive_utcnow() -> datetime:
@@ -428,6 +437,7 @@ class DripCampaignService:
         await self.session.refresh(enrollment)
 
         # Send SMS
+        unsent_reason: str | None = None
         try:
             send_result = await sms_provider.send_sms(
                 to=lead.phone,
@@ -456,34 +466,96 @@ class DripCampaignService:
                 method="telnyx_blocked", reason="opted_out_telnyx",
             )
             return {"status": "skipped", "reason": "opted_out"}
+        except UNDELIVERED_SEND_ERRORS as send_err:
+            # Telnyx answered with an error status (the Messages API only queues on
+            # 2xx) or the connection was never established — either way the message
+            # provably did NOT go out. Hand the step back so it is re-attempted,
+            # not skipped: with the claim above left committed, a retry finds
+            # current_step already bumped and sends the NEXT step — one persistent
+            # rejection (Telnyx account out of funds, 2026-09-04) walked
+            # enrollments through every remaining step to "completed" with nothing
+            # delivered.
+            #
+            # The re-attempt is scheduled here as a fresh "advance" task rather than
+            # by re-raising for a Cloud Tasks retry: the task that invoked us might
+            # be a resume_check (whose retry would see status=active and skip), and
+            # a multi-day outage would exhaust the queue's retry budget and strand
+            # the enrollment. Only if that scheduling itself fails do we fall back
+            # to re-raising.
+            logger.warning(
+                f"Drip step {next_step_num} for enrollment {enrollment_id} to "
+                f"{lead.phone} not delivered ({describe_send_error(send_err)}); "
+                f"handing the step back and retrying in {SEND_RETRY_DELAY_SECONDS}s"
+            )
+            if await self._unclaim_step(enrollment_id, next_step_num):
+                await self.session.refresh(enrollment)
+                retry_task = await self._schedule_step_raw(enrollment, SEND_RETRY_DELAY_SECONDS)
+                if retry_task:
+                    enrollment.updated_at = _naive_utcnow()
+                    await self.session.commit()
+                    return {
+                        "status": "deferred",
+                        "reason": "send_rejected",
+                        "step": next_step_num,
+                        "seconds": SEND_RETRY_DELAY_SECONDS,
+                    }
+                raise
+            # The claim could not be reverted (DB error, or the row moved on), so
+            # it stays consumed and any retry would skip to the next step anyway.
+            # Keep the sequence consistent rather than cascade, and say loudly that
+            # this step was lost.
+            logger.error(
+                f"Drip step {next_step_num} for enrollment {enrollment_id} to "
+                f"{lead.phone} was NOT delivered and could not be handed back — "
+                f"step lost; continuing the sequence. Send it manually if needed.",
+                exc_info=True,
+            )
+            send_result = None
+            unsent_reason = "unclaim_failed"
+        except Exception:
+            # Ambiguous failure (timeout, connection drop): Telnyx may have sent
+            # it. Keep the claim — re-raising would make the retry advance to the
+            # next step, and re-sending could double-text — and carry on with the
+            # sequence as if sent, but log loudly for manual verification.
+            logger.error(
+                f"Drip step {next_step_num} for enrollment {enrollment_id} to "
+                f"{lead.phone} failed ambiguously; treating as possibly-sent (no "
+                f"retry, no resend). Verify delivery manually.",
+                exc_info=True,
+            )
+            send_result = None
+            unsent_reason = "send_ambiguous"
 
-        # Store in conversation
-        conversation_service = ConversationService(self.session)
-        # Create or reuse conversation
-        conv_external_id = f"drip-{enrollment.id}"
-        conversation = await conversation_service.create_conversation(
-            tenant_id=tenant_id,
-            channel="sms",
-            external_id=conv_external_id,
-        )
-        # Link the conversation to the lead so it surfaces in the Lead Activity
-        # Timeline. The timeline endpoint loads conversations via
-        # lead.conversation_id OR lead.contact_id; without either link the
-        # message row is orphaned and only the lead.notes audit line is visible.
-        from app.persistence.repositories.conversation_repository import ConversationRepository
-        conv_repo = ConversationRepository(self.session)
-        conv = await conv_repo.get_by_id(tenant_id, conversation.id)
-        if conv:
-            conv.phone_number = lead.phone
-            if lead.contact_id and not conv.contact_id:
-                conv.contact_id = lead.contact_id
-            if not lead.conversation_id:
-                lead.conversation_id = conv.id
-            await self.session.commit()
+        conversation_id: int | None = None
+        if send_result is not None:
+            # Store in conversation
+            conversation_service = ConversationService(self.session)
+            # Create or reuse conversation
+            conv_external_id = f"drip-{enrollment.id}"
+            conversation = await conversation_service.create_conversation(
+                tenant_id=tenant_id,
+                channel="sms",
+                external_id=conv_external_id,
+            )
+            conversation_id = conversation.id
+            # Link the conversation to the lead so it surfaces in the Lead Activity
+            # Timeline. The timeline endpoint loads conversations via
+            # lead.conversation_id OR lead.contact_id; without either link the
+            # message row is orphaned and only the lead.notes audit line is visible.
+            from app.persistence.repositories.conversation_repository import ConversationRepository
+            conv_repo = ConversationRepository(self.session)
+            conv = await conv_repo.get_by_id(tenant_id, conversation.id)
+            if conv:
+                conv.phone_number = lead.phone
+                if lead.contact_id and not conv.contact_id:
+                    conv.contact_id = lead.contact_id
+                if not lead.conversation_id:
+                    lead.conversation_id = conv.id
+                await self.session.commit()
 
-        await conversation_service.add_message(
-            tenant_id, conversation.id, "assistant", message
-        )
+            await conversation_service.add_message(
+                tenant_id, conversation.id, "assistant", message
+            )
 
         # current_step + updated_at were bumped by the CAS above; only manage
         # downstream fields (next task scheduling, completion state) here.
@@ -504,16 +576,59 @@ class DripCampaignService:
 
         await self.session.commit()
 
+        message_id = send_result.message_id if send_result is not None else None
         logger.info(
             f"Drip step {next_step_num} sent for enrollment {enrollment_id}, "
-            f"message_id={send_result.message_id}"
+            f"message_id={message_id}"
         )
-        return {
-            "status": "success",
+        result = {
+            "status": "success" if send_result is not None else "uncertain",
             "step": next_step_num,
-            "message_id": send_result.message_id,
-            "conversation_id": conversation.id,
+            "message_id": message_id,
+            "conversation_id": conversation_id,
         }
+        if unsent_reason:
+            result["reason"] = unsent_reason
+        return result
+
+    async def _unclaim_step(self, enrollment_id: int, step_num: int) -> bool:
+        """Roll the atomic step claim back so the step is re-attempted, not skipped.
+
+        Returns True only if the claim was actually reverted; callers must not
+        schedule a re-attempt otherwise (it would skip to the next step).
+
+        Only for sends we KNOW were not delivered. The WHERE matches the claim's
+        target — same enrollment, still on this step — so it can't undo anything
+        but our own claim. Status is deliberately NOT in the predicate: if the lead
+        replied during the send window (status → responded) the step was still
+        never sent and must be handed back, or the resume would skip it.
+        Best-effort: if it fails the step stays consumed (the pre-fix behaviour)
+        rather than masking the original send error. updated_at is deliberately
+        not passed (naive column; the model's onupdate fills it).
+        """
+        try:
+            result = await self.session.execute(
+                update(DripEnrollment)
+                .where(
+                    DripEnrollment.id == enrollment_id,
+                    DripEnrollment.current_step == step_num,
+                )
+                .values(current_step=step_num - 1)
+            )
+            await self.session.commit()
+            if result.rowcount == 0:
+                logger.warning(
+                    f"Drip step {step_num} for enrollment {enrollment_id} was not on "
+                    f"the expected step when handing it back; nothing reverted"
+                )
+                return False
+            return True
+        except Exception as e:
+            logger.warning(
+                f"Failed to hand back drip step {step_num} for enrollment "
+                f"{enrollment_id}: {e} (step stays consumed)"
+            )
+            return False
 
     # ── Response Handling ────────────────────────────────────────────────
 

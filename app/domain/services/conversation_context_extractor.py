@@ -28,11 +28,17 @@ class ConversationContext:
 # Map location names (as mentioned in conversation) to location codes
 LOCATION_NAME_TO_CODE = {
     # --- Cypress-Spring (Tenant 3) ---
-    # LA Fitness Langham Creek
-    "la fitness langham creek": "LALANG",
-    "langham creek": "LALANG",
-    "langham": "LALANG",
-    "lalang": "LALANG",
+    # 24 Hour Fitness Copperfield (15542 FM 529) — replaced LA Fitness Langham
+    # Creek on the same road, so the old Langham names route here too
+    "24 hour fitness copperfield": "24Copp",
+    "24 hr fitness copperfield": "24Copp",
+    "24 hr - copperfield": "24Copp",
+    "copperfield": "24Copp",
+    "24copp": "24Copp",
+    "la fitness langham creek": "24Copp",
+    "langham creek": "24Copp",
+    "langham": "24Copp",
+    "lalang": "24Copp",
     # LA Fitness Cypress
     "la fitness cypress": "LAFCypress",
     "lafcypress": "LAFCypress",

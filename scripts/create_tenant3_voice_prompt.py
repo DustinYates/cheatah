@@ -90,7 +90,7 @@ Lead Capture:
 
 When asked about locations, describe them naturally:
 
-LA Fitness Langham Creek - at 17800 FM 529 in Houston
+24 Hour Fitness Copperfield - at 15542 FM 529 in Houston
 
 LA Fitness Cypress - at 12304 Barker Cypress Road in Cypress
 

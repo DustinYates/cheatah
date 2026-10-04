@@ -1120,6 +1120,7 @@ async def get_conversation_analytics(
     location_patterns = {
         "LAFCypress": r"(?:la\s*f\s*)?cypress|lafcypress",
         "LALANG": r"la\s*lang|langley|lalang",
+        "24Copp": r"copperfield|24\s*copp",
         "24Spring": r"24\s*spring|spring\s*24|24spring",
     }
 

@@ -31,14 +31,23 @@ class TestBuildUrlFromText:
         assert "loc=LAFCypress" in url
         assert "type=" not in url
 
-    def test_build_url_location_only_langham(self, fulfillment_service):
-        """Test URL building with Langham Creek location only."""
+    def test_build_url_location_only_copperfield(self, fulfillment_service):
+        """Test URL building with 24 Hour Fitness Copperfield location only."""
+        text = "I'm interested in classes at 24 hour fitness copperfield"
+        url = fulfillment_service._build_url_from_text(text)
+
+        assert url is not None
+        assert "loc=24Copp" in url
+        assert "type=" not in url
+
+    def test_build_url_legacy_langham_routes_to_copperfield(self, fulfillment_service):
+        """The Langham Creek pool moved to 24 Hr Copperfield; old names must follow it."""
         text = "I'm interested in classes at Langham Creek"
         url = fulfillment_service._build_url_from_text(text)
 
         assert url is not None
-        assert "loc=LALANG" in url
-        assert "type=" not in url
+        assert "loc=24Copp" in url
+        assert "LALANG" not in url
 
     def test_build_url_location_only_spring(self, fulfillment_service):
         """Test URL building with 24 Hour Fitness Spring location only."""
@@ -68,11 +77,11 @@ class TestBuildUrlFromText:
 
     def test_build_url_location_and_level_young_adult(self, fulfillment_service):
         """Test URL building with Young Adult level."""
-        text = "My teenager needs young adult level 2 at langham creek"
+        text = "My teenager needs young adult level 2 at copperfield"
         url = fulfillment_service._build_url_from_text(text)
 
         assert url is not None
-        assert "loc=LALANG" in url
+        assert "loc=24Copp" in url
         assert "type=Young%20Adult%202" in url
 
     def test_build_url_location_and_level_turtle(self, fulfillment_service):
@@ -127,13 +136,13 @@ class TestBuildUrlFromText:
             assert f"type={expected_type}" in url, f"Expected type={expected_type} in URL for: {text}"
 
     def test_build_url_longer_match_preferred(self, fulfillment_service):
-        """Test that longer location matches are preferred (e.g., 'langham creek' over 'langham')."""
-        text = "Register at la fitness langham creek for starfish"
+        """Test that longer location matches are preferred (e.g., '24 hour fitness copperfield' over 'copperfield')."""
+        text = "Register at 24 hour fitness copperfield for starfish"
         url = fulfillment_service._build_url_from_text(text)
 
         assert url is not None
-        assert "loc=LALANG" in url
-        # Should match "la fitness langham creek" not just "langham"
+        assert "loc=24Copp" in url
+        assert "type=Starfish" in url
 
 
 class TestComposeMessage:
@@ -361,13 +370,23 @@ class TestFulfillPromise:
 class TestRegistrationUrlBuilder:
     """Tests for the registration URL builder utility."""
 
+    def test_retired_langham_code_rejected(self):
+        """LALANG has no classes since the pool moved to 24Copp; never build a link to it."""
+        from app.utils.registration_url_builder import (
+            InvalidLocationCodeError,
+            build_registration_url,
+        )
+
+        with pytest.raises(InvalidLocationCodeError):
+            build_registration_url("LALANG")
+
     def test_build_url_all_locations(self):
         """Test URL building for all valid locations."""
         from app.utils.registration_url_builder import build_registration_url
 
         # Test all three locations
-        url_lalang = build_registration_url("LALANG")
-        assert "loc=LALANG" in url_lalang
+        url_copp = build_registration_url("24Copp")
+        assert "loc=24Copp" in url_copp
 
         url_cypress = build_registration_url("LAFCypress")
         assert "loc=LAFCypress" in url_cypress

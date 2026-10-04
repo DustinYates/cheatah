@@ -95,9 +95,9 @@ Billing runs automatically on the 20th of each month.""",
     "discounts": [],
     "locations": [
         {
-            "code": "LALANG",
-            "name": "LA Fitness Langham Creek",
-            "address": "17800 FM 529, Houston, TX 77095",
+            "code": "24Copp",
+            "name": "24 Hour Fitness Copperfield",
+            "address": "15542 FM 529, Houston, TX 77095",
             "is_default": True
         },
         {

@@ -11,7 +11,7 @@ from typing import Literal
 FRANCHISE_CONFIG: dict[str, dict] = {
     "cypress-spring": {
         "base_url": "https://britishswimschool.com/cypress-spring/register/",
-        "location_codes": frozenset({"LALANG", "LAFCypress", "24Spring"}),
+        "location_codes": frozenset({"24Copp", "LAFCypress", "24Spring"}),
     },
     "atlanta": {
         "base_url": "https://britishswimschool.com/atlanta/register/",
@@ -136,7 +136,7 @@ def build_registration_url(
     double-encoding issues. The type codes already contain %20 for spaces.
 
     Args:
-        location_code: A valid location code (e.g. LALANG, LABUCK)
+        location_code: A valid location code (e.g. 24Copp, LABUCK)
         type_code: Optional swim level type (human-readable or pre-encoded).
         tenant_id: Optional tenant ID to select the correct franchise base URL.
             If None, auto-detects from location_code.

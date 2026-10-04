@@ -45,9 +45,9 @@ Registration link slug: {FRANCHISE_CONFIG['slug']}""",
    Address: 12304 Barker Cypress Rd, Cypress, TX 77429
    location_code: LAFCypress
 
-2) LA Fitness Langham Creek
-   Address: 17800 Farm to Market Rd 529, Houston, TX 77095
-   location_code: LALANG
+2) 24 HR Fitness Copperfield
+   Address: 15542 Farm to Market Rd 529, Houston, TX 77095
+   location_code: 24Copp
 
 3) 24 HR Fitness Spring Energy
    Address: 1000 Lake Plaza Dr, Spring, TX 77389
@@ -73,19 +73,19 @@ Office Hours:
 - Saturday: CLOSED
 - Sunday: CLOSED
 
-LOCATION 2: LA Fitness - Langham Creek (17800 Farm to Market Rd 529, Houston, TX 77095)
+LOCATION 2: 24 HR Fitness - Copperfield (15542 Farm to Market Rd 529, Houston, TX 77095)
 Pool Hours (Class Time Windows):
 - Monday: CLOSED
-- Tuesday: 3:30 PM - 8:00 PM
+- Tuesday: 4:30 PM - 8:00 PM
 - Wednesday: CLOSED
-- Thursday: 3:30 PM - 8:00 PM
+- Thursday: 5:00 PM - 8:00 PM
 - Friday: CLOSED
-- Saturday: 10:30 AM - 3:00 PM
-- Sunday: 9:00 AM - 2:00 PM
+- Saturday: 9:00 AM - 12:45 PM
+- Sunday: 9:00 AM - 12:45 PM
 Office Hours:
 - Monday - Friday: 9:00 AM - 5:00 PM
-- Saturday: 10:30 AM - 3:00 PM
-- Sunday: 9:00 AM - 2:00 PM
+- Saturday: 9:00 AM - 12:45 PM
+- Sunday: 9:00 AM - 12:45 PM
 
 LOCATION 3: 24 HR Fitness - Spring Energy (1000 Lake Plaza Dr, Spring, TX 77389)
 Pool Hours (Class Time Windows):

@@ -3144,7 +3144,7 @@ class SendRegistrationLinkRequest(BaseModel):
 
     The AI extracts these from the conversation and passes them to the tool.
     """
-    location: str | None = None  # "Cypress", "Langham Creek", or "Spring"
+    location: str | None = None  # "Cypress", "Copperfield", or "Spring"
     level: str | None = None  # "Adult Level 3", "Tadpole", etc.
 
 
@@ -4339,11 +4339,17 @@ def _map_location_to_code(location: str) -> str | None:
         "cypress": "LAFCypress",
         "la fitness cypress": "LAFCypress",
         "lafcypress": "LAFCypress",
-        # Langham Creek variations
-        "langham creek": "LALANG",
-        "langham": "LALANG",
-        "la fitness langham creek": "LALANG",
-        "lalang": "LALANG",
+        # Copperfield variations (the Langham Creek pool moved here)
+        "copperfield": "24Copp",
+        "24 hour fitness copperfield": "24Copp",
+        "24 hr fitness copperfield": "24Copp",
+        "24 hr - copperfield": "24Copp",
+        "24 hr copperfield": "24Copp",
+        "24copp": "24Copp",
+        "langham creek": "24Copp",
+        "langham": "24Copp",
+        "la fitness langham creek": "24Copp",
+        "lalang": "24Copp",
         # Spring variations
         "spring": "24Spring",
         "24 hour fitness spring": "24Spring",

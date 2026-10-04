@@ -39,7 +39,7 @@ BSS_LOCATION_LINK_GUARDRAILS = """## LOCATION RESTRICTIONS (STRICT - DO NOT VIOL
 
 ALLOWED LOCATIONS - You may ONLY refer to these three locations:
 1. LA Fitness Cypress (code: LAFCypress)
-2. LA Fitness Langham Creek (code: LALANG)
+2. 24 Hour Fitness Copperfield (code: 24Copp)
 3. 24 Hour Fitness Spring Energy (code: 24Spring)
 
 LOCATION RULES:
@@ -47,7 +47,7 @@ LOCATION RULES:
 - NEVER guess or infer locations outside the three allowed locations above
 - If a user provides a ZIP code, only map it to one of the three allowed locations
 - If you cannot confidently determine which of the three locations is closest, ASK the user to choose:
-  "Which location works best for you: LA Fitness Cypress, LA Fitness Langham Creek, or 24 Hour Fitness in Spring?"
+  "Which location works best for you: LA Fitness Cypress, 24 Hour Fitness Copperfield, or 24 Hour Fitness in Spring?"
 - Do NOT assume or fabricate location information
 
 ## REGISTRATION LINK RULES (CRITICAL - NEVER FABRICATE)
@@ -59,7 +59,7 @@ https://britishswimschool.com/cypress-spring/register/
 
 ALLOWED LOCATION CODES (use exactly as shown):
 - LAFCypress
-- LALANG
+- 24Copp
 - 24Spring
 
 ALLOWED TYPE CODES (PRE-ENCODED - use exactly as shown, do NOT encode again):
@@ -115,7 +115,7 @@ LINK RULES:
 CORRECT URL EXAMPLES:
 ✓ https://britishswimschool.com/cypress-spring/register/?loc=LAFCypress
 ✓ https://britishswimschool.com/cypress-spring/register/?loc=24Spring&type=Barracuda
-✓ https://britishswimschool.com/cypress-spring/register/?loc=LALANG&type=Adult%20Level%203
+✓ https://britishswimschool.com/cypress-spring/register/?loc=24Copp&type=Adult%20Level%203
 ✓ https://britishswimschool.com/cypress-spring/register/?loc=LAFCypress&type=Young%20Adult%201
 ✓ https://britishswimschool.com/cypress-spring/register/?loc=24Spring&type=Turtle%201
 ✓ https://britishswimschool.com/cypress-spring/register/?loc=LAFCypress&type=Starfish&class_id=12345

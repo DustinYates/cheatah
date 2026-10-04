@@ -477,9 +477,13 @@ class PromiseFulfillmentService:
 
         # Location mappings - order matters (longer matches first)
         location_patterns = [
-            ("la fitness langham creek", "LALANG"),
-            ("langham creek", "LALANG"),
-            ("langham", "LALANG"),
+            ("24 hour fitness copperfield", "24Copp"),
+            ("24 hr fitness copperfield", "24Copp"),
+            ("copperfield", "24Copp"),
+            # Langham Creek pool moved to 24 Hr Copperfield on the same road
+            ("la fitness langham creek", "24Copp"),
+            ("langham creek", "24Copp"),
+            ("langham", "24Copp"),
             ("la fitness cypress", "LAFCypress"),
             ("cypress", "LAFCypress"),
             ("24 hour fitness spring", "24Spring"),

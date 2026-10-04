@@ -511,14 +511,21 @@ class TestLocationCodeMapping:
         assert _map_location_to_code("LA Fitness Cypress") == "LAFCypress"
         assert _map_location_to_code("la fitness cypress") == "LAFCypress"
 
-    def test_location_mapping_langham(self):
-        """Test Langham Creek location mapping."""
+    def test_location_mapping_copperfield(self):
+        """Test Copperfield location mapping, including the name get_classes returns."""
         from app.api.routes.telnyx_webhooks import _map_location_to_code
 
-        assert _map_location_to_code("Langham Creek") == "LALANG"
-        assert _map_location_to_code("langham creek") == "LALANG"
-        assert _map_location_to_code("Langham") == "LALANG"
-        assert _map_location_to_code("LA Fitness Langham Creek") == "LALANG"
+        assert _map_location_to_code("Copperfield") == "24Copp"
+        assert _map_location_to_code("24 Hour Fitness Copperfield") == "24Copp"
+        assert _map_location_to_code("24 Hr - Copperfield") == "24Copp"
+
+    def test_location_mapping_legacy_langham(self):
+        """The Langham Creek pool moved to 24 Hr Copperfield; old names must follow it."""
+        from app.api.routes.telnyx_webhooks import _map_location_to_code
+
+        assert _map_location_to_code("Langham Creek") == "24Copp"
+        assert _map_location_to_code("Langham") == "24Copp"
+        assert _map_location_to_code("LA Fitness Langham Creek") == "24Copp"
 
     def test_location_mapping_spring(self):
         """Test Spring location mapping."""

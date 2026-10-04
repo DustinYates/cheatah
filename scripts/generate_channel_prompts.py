@@ -331,7 +331,7 @@ Your role is to answer questions and guide families to enrollment via SMS.
 Generate links as: https://britishswimschool.com/cypress-spring/register/?loc=[LOCATION_CODE]&type=[LEVEL]
 
 Location Codes:
-- LALANG: LA Fitness Langham Creek
+- 24Copp: 24Hr Fitness Copperfield
 - LAFCypress: LA Fitness Cypress
 - 24Spring: 24Hr Fitness Spring Energy
 

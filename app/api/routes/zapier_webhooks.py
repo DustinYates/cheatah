@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db
 from app.domain.services.jackrabbit_data_transformer import transform_jackrabbit_to_account_data
+from app.domain.services.registration_reconciler import reconcile_registered_customer
 from app.domain.services.zapier_integration_service import ZapierIntegrationService
 from app.persistence.repositories.customer_repository import CustomerRepository
 from app.persistence.repositories.jackrabbit_customer_repository import JackrabbitCustomerRepository
@@ -211,7 +212,7 @@ async def zapier_customer_update(
         # Sync to customers table for UI display
         main_customer_repo = CustomerRepository(db)
         account_data = transform_jackrabbit_to_account_data(customer_data)
-        await main_customer_repo.upsert_from_jackrabbit(
+        synced_customer = await main_customer_repo.upsert_from_jackrabbit(
             tenant_id=payload.tenant_id,
             external_customer_id=payload.jackrabbit_id,
             phone=phone,
@@ -220,18 +221,25 @@ async def zapier_customer_update(
             account_data=account_data,
             jackrabbit_customer_id=customer.id,
         )
+        customer_id = customer.id
+        leads_registered = await reconcile_registered_customer(synced_customer)
 
         logger.info(
             f"Customer cache updated",
             extra={
                 "tenant_id": payload.tenant_id,
                 "jackrabbit_id": payload.jackrabbit_id,
-                "customer_id": customer.id,
+                "customer_id": customer_id,
+                "leads_registered": leads_registered,
             },
         )
 
         return JSONResponse(
-            content={"status": "updated", "customer_id": customer.id},
+            content={
+                "status": "updated",
+                "customer_id": customer_id,
+                "leads_registered": leads_registered,
+            },
             status_code=200,
         )
 
@@ -325,7 +333,7 @@ async def zapier_family_sync(
     # Sync to customers table
     main_customer_repo = CustomerRepository(db)
     account_data = transform_jackrabbit_to_account_data(customer_data)
-    await main_customer_repo.upsert_from_jackrabbit(
+    synced_customer = await main_customer_repo.upsert_from_jackrabbit(
         tenant_id=tenant_id,
         external_customer_id=jackrabbit_id,
         phone=phone,
@@ -335,18 +343,25 @@ async def zapier_family_sync(
         jackrabbit_customer_id=customer.id,
         status=status,
     )
+    customer_id = customer.id
+    leads_registered = await reconcile_registered_customer(synced_customer)
 
     logger.info(
         f"Family synced via Zapier",
         extra={
             "tenant_id": tenant_id,
             "jackrabbit_id": jackrabbit_id,
-            "customer_id": customer.id,
+            "customer_id": customer_id,
             "status": status,
+            "leads_registered": leads_registered,
         },
     )
 
     return JSONResponse(
-        content={"status": "synced", "customer_id": customer.id},
+        content={
+            "status": "synced",
+            "customer_id": customer_id,
+            "leads_registered": leads_registered,
+        },
         status_code=200,
     )

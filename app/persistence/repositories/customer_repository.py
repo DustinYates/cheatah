@@ -79,6 +79,37 @@ class CustomerRepository(BaseRepository[Customer]):
         result = await self.session.execute(stmt)
         return result.scalar_one_or_none()
 
+    async def find_active_by_phone_or_email(
+        self,
+        tenant_id: int,
+        phone: str | None = None,
+        email: str | None = None,
+    ) -> Customer | None:
+        """Get any active customer matching phone or email (case-insensitive).
+
+        Families often share an email across several Jackrabbit accounts, so
+        this tolerates multiple matches instead of raising like get_by_email.
+        """
+        conditions = []
+        if phone:
+            conditions.append(Customer.phone == phone)
+        if email:
+            conditions.append(func.lower(Customer.email) == email.lower())
+        if not conditions:
+            return None
+
+        stmt = (
+            select(Customer)
+            .where(
+                Customer.tenant_id == tenant_id,
+                Customer.status == "active",
+                or_(*conditions),
+            )
+            .limit(1)
+        )
+        result = await self.session.execute(stmt)
+        return result.scalar_one_or_none()
+
     async def search(
         self,
         tenant_id: int,

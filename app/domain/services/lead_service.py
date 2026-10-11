@@ -188,6 +188,12 @@ class LeadService:
                 contact_id=contact_id,  # Link to existing contact
             )
 
+        # An inquiry from a family already registered in Jackrabbit goes straight
+        # to Registered. Runs in its own session, so refresh our copy if it moved.
+        from app.domain.services.registration_reconciler import reconcile_new_lead
+        if await reconcile_new_lead(tenant_id, normalized_phone, email):
+            await self.session.refresh(lead)
+
         # Schedule SMS follow-up if conditions are met
         print(f"[FOLLOWUP_CHECK] lead_id={lead.id}, phone={normalized_phone}, metadata={metadata}", flush=True)
         logger.info(f"[FOLLOWUP_CHECK] lead_id={lead.id}, phone={normalized_phone}, metadata={metadata}")

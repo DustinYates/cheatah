@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.services.jackrabbit_data_transformer import transform_jackrabbit_to_account_data
+from app.domain.services.registration_reconciler import reconcile_registered_customer
 from app.domain.services.zapier_integration_service import ZapierIntegrationService
 from app.infrastructure.redis import redis_client
 from app.persistence.models.jackrabbit_customer import JackrabbitCustomer
@@ -281,7 +282,7 @@ class CustomerLookupService:
 
         # Sync to customers table for UI display
         account_data = transform_jackrabbit_to_account_data(customer_data)
-        await self.customer_repo.upsert_from_jackrabbit(
+        synced_customer = await self.customer_repo.upsert_from_jackrabbit(
             tenant_id=tenant_id,
             external_customer_id=jackrabbit_id,
             phone=phone_number,
@@ -290,6 +291,7 @@ class CustomerLookupService:
             account_data=account_data,
             jackrabbit_customer_id=jr_customer.id,
         )
+        await reconcile_registered_customer(synced_customer)
 
         return jr_customer
 

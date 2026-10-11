@@ -1,3 +1,58 @@
+# Feature: auto-mark leads "Registered" when they register in Jackrabbit (tenant 3 request, 2026-10-11)
+
+## Problem
+The only way a lead reaches the `registered` pipeline stage is a staff member dragging it
+on the Kanban. Jackrabbit families already sync into `customers` via Zapier
+(`/zapier/family-sync/{tenant_id}`, `/zapier/customer-update`, customer lookup), but
+nothing links that back to the lead.
+- Tenant 3 today: 217 leads match an ACTIVE Jackrabbit customer by phone but are not
+  Registered (194 New Lead, 12 Contacted, 7 Lost Opportunity, 4 Interested).
+- 5 of them are in an ACTIVE drip right now → registered families still get
+  "ready to sign up?" texts. `advance_step` never checks pipeline stage.
+
+## Design
+One service method, called from every place a Jackrabbit family lands:
+`LeadService.mark_registered_from_customer(tenant_id, phone, email, jr_status)`
+- [x] Skip unless `jr_status` is active or absent (inactive = former customer)
+- [x] Skip if tenant has no `registered` stage in `tenant_pipeline_stages`
+- [x] Match tenant leads by phone (last 10 digits, via `core/phone.py`) OR email (case-insensitive)
+- [x] Only move FORWARD: leads whose stage position < `registered` position
+      (Lost Opportunity reopened → Registered, per user)
+- [x] Set stage via existing `update_pipeline_stage` semantics (preserve `updated_at`)
+- [x] `DripCampaignService.cancel_all_for_lead(..., reason="registered")`
+- [x] Idempotent: re-running on an already-registered lead is a no-op
+
+## Hook points
+- [x] `zapier_webhooks.py` family-sync (after `upsert_from_jackrabbit`)
+- [x] `zapier_webhooks.py` customer-update action=update
+- [x] `customer_lookup_service.py:284` (lookup-driven upsert)
+- [x] `lead_service.capture_lead` — new lead whose phone/email already matches an active customer
+
+## Backfill
+- [x] `scripts/backfill_registered_leads.py --tenant 3` — dry-run by default, `--apply` to write
+
+## Verify
+- [x] Unit tests: forward-only, inactive skipped, no-`registered`-stage tenant skipped, drip cancelled, idempotent
+- [x] `uv run pytest`
+- [x] Dry-run backfill count ≈ 217 on tenant 3
+
+
+## Review (2026-10-11)
+- Reconciler: `app/domain/services/registration_reconciler.py`. Runs in its OWN session so a
+  failure can't roll back / expire objects in the caller's session (lookup path is mid-conversation).
+- Status: Jackrabbit sends no status for tenant 3 → sync defaults to `active`; reconciler reads
+  the normalized `Customer.status`, so "inactive" families are never promoted.
+- `UPDATE ... SET updated_at = leads.updated_at` keeps Contacts sort stable (onupdate suppressed).
+- Tests: 23 new, all pass. Full suite 395 passed; 4 failures pre-exist on clean tree
+  (promise_fulfillment dedup fallback, 3x send_registration_link).
+- Dry run tenant 3: 229 leads (202 new_lead, 14 contacted, 8 lost_opportunity, 5 interested);
+  13 email-only matches hand-checked — surnames match the Jackrabbit family, 3 are JR phone typos.
+- [ ] Apply backfill (`--apply`) — awaiting go-ahead
+- [ ] Commit + deploy — awaiting go-ahead
+- Out of scope: follow-up SMS still schedules for a registered family's new inquiry (only drips are stopped).
+
+---
+
 # Fix: follow-up worker leaves "sent but empty" orphan leads
 
 ## Problem

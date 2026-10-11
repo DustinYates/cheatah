@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, or_
+from sqlalchemy import func, select, or_
 
 from app.persistence.models.lead import Lead
 from app.persistence.repositories.base import BaseRepository
@@ -97,6 +97,26 @@ class LeadRepository(BaseRepository[Lead]):
             )
             .order_by(Lead.created_at.desc())
         )
+        result = await self.session.execute(stmt)
+        return list(result.scalars().all())
+
+    async def find_by_email_or_phone(
+        self, tenant_id: int, email: str | None = None, phone: str | None = None
+    ) -> list[Lead]:
+        """Find all leads matching email (case-insensitive) or exact phone.
+
+        Unlike find_leads_with_conversation_by_email_or_phone, this includes
+        leads with no conversation (e.g. Kanban/imported leads).
+        """
+        conditions = []
+        if email:
+            conditions.append(func.lower(Lead.email) == email.lower())
+        if phone:
+            conditions.append(Lead.phone == phone)
+        if not conditions:
+            return []
+
+        stmt = select(Lead).where(Lead.tenant_id == tenant_id, or_(*conditions))
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
 

@@ -196,3 +196,27 @@ async def test_new_lead_without_contact_info_skips_db():
     factory = MagicMock()
     assert await rr.reconcile_new_lead(3, None, "  ", session_factory=factory) == 0
     factory.assert_not_called()
+
+
+# ── Manual Kanban move ───────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("stage,expect_cancel", [("registered", True), ("interested", False)])
+async def test_manual_stage_move_cancels_drips_only_for_registered(stage, expect_cancel):
+    from app.domain.services.lead_service import LeadService
+
+    session = AsyncMock()
+    service = LeadService(session)
+    service.lead_repo.get_by_id = AsyncMock(return_value=types.SimpleNamespace(
+        id=5, pipeline_stage="new_lead", updated_at=None
+    ))
+    drip = MagicMock()
+    drip.cancel_all_for_lead = AsyncMock(return_value=1)
+    with patch("app.domain.services.drip_campaign_service.DripCampaignService",
+               return_value=drip):
+        lead = await service.update_pipeline_stage(3, 5, stage)
+
+    assert lead.pipeline_stage == stage
+    if expect_cancel:
+        drip.cancel_all_for_lead.assert_awaited_once_with(3, 5, "registered")
+    else:
+        drip.cancel_all_for_lead.assert_not_awaited()

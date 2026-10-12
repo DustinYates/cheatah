@@ -433,6 +433,16 @@ class LeadService:
         lead.pipeline_stage = pipeline_stage
         lead.updated_at = original_updated_at  # preserve so Contacts sort order is stable
         await self.session.commit()
+
+        # A registered family shouldn't keep getting sign-up drips, whether the
+        # move came from Jackrabbit sync or a staff member on the board.
+        from app.domain.services.registration_reconciler import DRIP_CANCEL_REASON, REGISTERED_STAGE
+        if pipeline_stage == REGISTERED_STAGE:
+            from app.domain.services.drip_campaign_service import DripCampaignService
+            await DripCampaignService(self.session).cancel_all_for_lead(
+                tenant_id, lead_id, DRIP_CANCEL_REASON
+            )
+
         await self.session.refresh(lead)
         return lead
 

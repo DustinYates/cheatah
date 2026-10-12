@@ -47,8 +47,11 @@ One service method, called from every place a Jackrabbit family lands:
   (promise_fulfillment dedup fallback, 3x send_registration_link).
 - Dry run tenant 3: 229 leads (202 new_lead, 14 contacted, 8 lost_opportunity, 5 interested);
   13 email-only matches hand-checked — surnames match the Jackrabbit family, 3 are JR phone typos.
-- [ ] Apply backfill (`--apply`) — awaiting go-ahead
-- [ ] Commit + deploy — awaiting go-ahead
+- [x] Applied backfill: 229 leads → Registered, 7 drips cancelled (undo file: `tasks/backfill_registered_t3_2026-10-11.csv`).
+  Tenant confirmed "has a Jackrabbit account" = registered, so the 171 status-unknown families were included.
+- [x] Manual Kanban move to Registered now cancels drips too; cancelled 3 stale drips on already-Registered leads (2811, 2802, 4803).
+- [x] Committed on `feat/auto-registered-from-jackrabbit`
+- [ ] Deploy — blocked by permission prompt; user to run `gcloud run deploy`
 - Out of scope: follow-up SMS still schedules for a registered family's new inquiry (only drips are stopped).
 
 ---

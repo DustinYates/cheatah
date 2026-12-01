@@ -33,9 +33,13 @@
       (their reply text was never stored; a couple answered a "don't want to keep
       bothering you" text). Query: app `opt_out_method='STOP'` rows whose number prefix is
       not in `/v2/messaging_optouts` (Telnyx masks the last 4 digits).
-- [ ] Inbound processing isn't idempotent on retry, and a 4xx send rejection 500s the
-      worker (100 attempts, hourly). Dedup on `external_message_id`; defer on
-      `send_rejected` like the drip/follow-up path (09-04).
+- [x] Inbound processing is now idempotent on retry (rev `chattercheatah-00884-6c8`):
+      the inbound row is reused by `external_message_id`; the reply is stored only after
+      Telnyx accepts it, stamped `provider_message_id` + `in_reply_to`; a retry of an
+      answered SMS is a no-op; a failed write after a send logs instead of raising.
+      Retries still happen (a later top-up lets the reply out), they just leave no debris.
+      Unsent replies (burst-blocked, no provider) are no longer stored either.
+      Tests: `tests/test_sms_inbound_retry.py` (5; 4 fail on the old code).
 - [ ] ~88 duplicate rows in conversation 7529 (cleanup = delete, needs OK).
 - [ ] Drip enrollment 985 (tenant 3): `MultipleResultsFound` in `advance_step`, 23+ retries.
 

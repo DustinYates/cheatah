@@ -203,18 +203,38 @@ class SmsService:
             tenant_id, conversation.id
         )
 
-        # Add user message with metadata
-        user_message = await conversation_service.add_message(
-            tenant_id, conversation.id, "user", message_body
+        # Cloud Tasks retries this task whenever it raises (e.g. Telnyx 403 on send),
+        # and every row written here is already committed by then. Without this check
+        # each retry stored the inbound text again plus a fresh unsent reply: one
+        # 2026-12-01 conversation showed 92 messages where the customer received 3.
+        prior_inbound, prior_reply = self._find_prior_processing(
+            messages, external_message_id
         )
-
-        # Add message metadata for audit trail
-        if external_message_id:
-            user_message.message_metadata = {
-                "external_message_id": external_message_id,
-                "phone_number": phone_number,
-            }
-            await self.session.commit()
+        if prior_reply is not None:
+            logger.info(
+                f"SMS {external_message_id} already answered by message {prior_reply.id} "
+                f"- nothing to do on this retry (tenant_id={tenant_id})"
+            )
+            return SmsResult(
+                response_message=prior_reply.content,
+                message_sid=prior_reply.message_metadata.get("provider_message_id"),
+            )
+        if prior_inbound is not None:
+            # Stored by an earlier attempt whose reply never went out: reuse that row and
+            # keep it out of the history, since the model gets message_body separately.
+            logger.info(
+                f"SMS {external_message_id} retry - reusing stored message {prior_inbound.id} "
+                f"(tenant_id={tenant_id})"
+            )
+            messages = [m for m in messages if m is not prior_inbound]
+        else:
+            await conversation_service.add_message(
+                tenant_id, conversation.id, "user", message_body,
+                metadata=(
+                    {"external_message_id": external_message_id, "phone_number": phone_number}
+                    if external_message_id else None
+                ),
+            )
 
         # Build handoff context from source web chat if this is a handoff conversation
         handoff_context = None
@@ -385,11 +405,6 @@ class SmsService:
         formatted_response = self._format_sms_response(llm_response)
         logger.info(f"SMS LLM response received - tenant_id={tenant_id}, latency_ms={llm_latency_ms}, response_length={len(formatted_response)}")
 
-        # Add assistant response
-        await conversation_service.add_message(
-            tenant_id, conversation.id, "assistant", formatted_response
-        )
-
         # Get SMS provider via factory
         factory = TelephonyProviderFactory(self.session)
         sms_provider = await factory.get_sms_provider(tenant_id)
@@ -455,10 +470,51 @@ class SmsService:
         )
         logger.info(f"SMS sent successfully - tenant_id={tenant_id}, message_id={send_result.message_id}")
 
+        # Store the reply only now that the provider has accepted it, so the dashboard
+        # never shows a reply the customer didn't get. The stamps tie it to the real
+        # Telnyx message and mark the inbound SMS answered for _find_prior_processing.
+        reply_metadata = {"provider_message_id": send_result.message_id}
+        if external_message_id:
+            reply_metadata["in_reply_to"] = external_message_id
+        try:
+            await conversation_service.add_message(
+                tenant_id, conversation.id, "assistant", formatted_response,
+                metadata=reply_metadata,
+            )
+        except Exception as e:
+            # The customer already has this text. Raising would make Cloud Tasks retry
+            # and send it a second time, so lose the log row rather than double-text.
+            logger.error(
+                f"SMS {send_result.message_id} was sent but storing it failed "
+                f"(tenant_id={tenant_id}, conversation_id={conversation.id}): {e}",
+                exc_info=True,
+            )
+
         return SmsResult(
             response_message=formatted_response,
             message_sid=send_result.message_id,
         )
+
+    @staticmethod
+    def _find_prior_processing(
+        messages: list[Message], external_message_id: str | None
+    ) -> tuple[Message | None, Message | None]:
+        """Find what an earlier attempt at this inbound SMS already stored.
+
+        Returns (inbound row, reply row). The inbound row carries the provider's
+        ``external_message_id``; a reply carries ``in_reply_to`` and is only written
+        after a successful send, so its presence means the customer was answered.
+        """
+        if not external_message_id:
+            return None, None
+        inbound = reply = None
+        for message in messages:
+            meta = message.message_metadata if isinstance(message.message_metadata, dict) else {}
+            if message.role == "user" and meta.get("external_message_id") == external_message_id:
+                inbound = inbound or message
+            elif message.role == "assistant" and meta.get("in_reply_to") == external_message_id:
+                reply = message
+        return inbound, reply
 
     async def _get_sms_config(self, tenant_id: int) -> TenantSmsConfig | None:
         """Get tenant SMS configuration.

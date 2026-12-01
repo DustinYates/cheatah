@@ -173,3 +173,21 @@ app took over SMS from the Telnyx assistant, so the bug had never run before).
    opt-in branch returned a reply nobody sent, so "Yes" vanished.
 4. Cross-check app opt-outs against Telnyx `/v2/messaging_optouts`: a genuine STOP shows up
    in both. Telnyx MASKS the last 4 digits there, so match by prefix.
+
+## A row committed before a step that can raise is duplicated by every retry (2026-12-01)
+
+**Symptom:** Telnyx out of funds (403) for 7 hours; one tenant-3 conversation showed 92
+messages on the dashboard while the customer received 3.
+
+**Root cause:** `process_inbound_sms` committed the inbound text, then the AI reply, THEN
+sent. The send raised, the worker 500'd, and Cloud Tasks (100 attempts, 1 h max backoff)
+re-ran the whole method: another inbound copy, another LLM call, another unsent reply.
+The Redis dedup in the webhook only guards ENQUEUE, never a retry of the same task.
+
+**Rules:**
+1. Any Cloud Tasks handler must be idempotent per provider message ID: look for what an
+   earlier attempt already stored and resume from there.
+2. Record an outbound message only AFTER the provider accepts it, stamped with the
+   provider's message id (+ `in_reply_to`). Then "is it stored?" == "was it sent?".
+3. After a successful send, never raise: a retry would text the customer twice. Log a
+   failed write and return success.

@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String
+from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Index, Integer, String
 from sqlalchemy.orm import relationship
 
 from app.persistence.database import Base
@@ -16,6 +16,12 @@ class SmsOptIn(Base):
     """SMS opt-in tracking per phone number per tenant."""
 
     __tablename__ = "sms_opt_ins"
+    # One row per phone per tenant. Without it, a drip and a follow-up opting in the
+    # same new lead 50 ms apart each inserted a row, and every later lookup
+    # (scalar_one_or_none) raised MultipleResultsFound. OptInService upserts on this.
+    __table_args__ = (
+        Index("uq_sms_opt_ins_tenant_phone", "tenant_id", "phone_number", unique=True),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)

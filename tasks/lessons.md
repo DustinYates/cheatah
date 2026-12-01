@@ -191,3 +191,24 @@ The Redis dedup in the webhook only guards ENQUEUE, never a retry of the same ta
    provider's message id (+ `in_reply_to`). Then "is it stored?" == "was it sent?".
 3. After a successful send, never raise: a retry would text the customer twice. Log a
    failed write and return success.
+
+## Check-then-insert with no unique index = duplicate rows = MultipleResultsFound forever (2026-12-01)
+
+**Symptom:** Drip enrollment 985 500'd on every retry: `MultipleResultsFound` from
+`SmsOptInRepository.get_by_phone` (`scalar_one_or_none`).
+
+**Root cause:** `OptInService.opt_in/opt_out` looked up a row, then inserted if none.
+`sms_opt_ins` had no unique index on (tenant_id, phone_number), so a drip and a follow-up
+opting in the same new email lead at 13:00 inserted two rows ~50 ms apart (two phones,
+2026-09-13 and 09-15). Every lookup for those phones then raised - including `opt_out`,
+whose caller swallows the error, so a STOP from them would never have been recorded.
+
+**Rules:**
+1. "One row per X" must be a UNIQUE index, not a code convention. Writers then upsert
+   (`INSERT ... ON CONFLICT DO UPDATE`) in one statement; never look-then-insert.
+2. Same class as the Aug 26 prompt-bundle crash: when a `scalar_one_or_none()` lookup
+   blows up, count the duplicates table-wide before fixing the one row.
+3. Prod's `alembic_version` ('add_sms_templates') is NOT in this repo: don't run
+   `alembic upgrade` against prod. Apply targeted, idempotent SQL by hand (CREATE UNIQUE
+   INDEX CONCURRENTLY IF NOT EXISTS, check `pg_index.indisvalid`), and still add a
+   migration with the same idempotent SQL so other databases converge.

@@ -41,7 +41,20 @@
       Unsent replies (burst-blocked, no provider) are no longer stored either.
       Tests: `tests/test_sms_inbound_retry.py` (5; 4 fail on the old code).
 - [ ] ~88 duplicate rows in conversation 7529 (cleanup = delete, needs OK).
-- [ ] Drip enrollment 985 (tenant 3): `MultipleResultsFound` in `advance_step`, 23+ retries.
+- [x] Drip enrollment 985 (tenant 3): `MultipleResultsFound` in `advance_step`, 23+ retries.
+      Cause: duplicate `sms_opt_ins` rows from a check-then-insert race (drip + follow-up
+      opting in the same email lead ~50 ms apart; 2 phones, 4 rows, 09-13/09-15, states
+      agreed). Owner OK'd the full fix: deleted the newer twin of each (ids 2106, 2114;
+      backup JSON in the session scratchpad), created `uq_sms_opt_ins_tenant_phone` on prod
+      by hand (CONCURRENTLY, `indisvalid` true), `OptInService` now upserts (ON CONFLICT),
+      idempotent migration `add_sms_opt_ins_unique_phone` for other DBs. Verified the upsert
+      against prod's schema in a rolled-back transaction. Deployed rev
+      `chattercheatah-00885-npc`. Enrollment 985's retry at 22:50 sent step 2 (Telnyx
+      `4031a233...`), now at step 2.
+- [ ] Prod `alembic_version` = 'add_sms_templates', a revision not in this repo: find where
+      it came from before anyone runs `alembic upgrade` against prod.
+- [ ] `tests/conftest.py` `db_session` connects to `.env`'s DATABASE_URL (= prod Supabase):
+      tests roll back, but `create_all` can create tables on prod. Point tests at a local DB.
 
 ---
 

@@ -1,3 +1,46 @@
+# 2026-12-01 — "Dashboard shows SMS, Telnyx shows only calls (last SMS Aug 26)"
+
+## Findings
+- [x] Not a bug: since 2026-08-26 inbound SMS is answered by OUR app, not the Telnyx AI
+      assistant, so the assistant's Conversations view shows only calls after Aug 26.
+      Telnyx MDRs (`/v2/detail_records?filter[record_type]=messaging`) show real traffic
+      through today, all `delivered`.
+- [x] Telnyx balance hit $0 on the 1st (monthly charges): HTTP 403 code 20012 on every
+      send 14:26-21:46 UTC. Dustin topped up (balance $99.89). Same failure as 09-04.
+- [x] That outage put inbound replies into a Cloud Tasks retry loop: each attempt re-stored
+      the inbound message and a fresh unsent AI reply. Conversation 7529 (tenant 3, ...6138)
+      showed 92 messages; the parent received 3. Deleted one of the two stuck tasks (owner
+      OK); the other sent ONE reply at 22:23 UTC, Telnyx `delivered`.
+- [x] Compliance keywords matched as SUBSTRINGS (`"end" in "weekends"`): parents answering
+      "Weekends" were opted out + drip-cancelled, with no reply. 39 app STOP opt-outs since
+      08-26; only 6 also appear in Telnyx's carrier opt-out list -> **33 wrongly
+      unsubscribed, 27 drips cancelled**. "Yes"/"I'd love to start..." were swallowed by the
+      opt-in early return (canned reply never sent).
+
+## Fix (deployed rev `chattercheatah-00883-26v`, /health 200, no startup errors)
+- [x] `ComplianceHandler._keyword()`: a keyword counts only as the WHOLE message (lowercased,
+      surrounding punctuation/whitespace stripped), the carrier/CTIA rule. DNC phrases still
+      catch sentence opt-outs ("stop texting me").
+- [x] `SmsService`: opt-in keyword no longer returns early (auto opt-in already ran), so
+      "Yes" reaches the AI.
+- [x] Tests: 22 new (real misread messages, Telnyx's recorded STOP variants, DNC still
+      caught, "Yes"/"START"/"Weekends" reach the reply path). 13 fail on the old code.
+      Full suite: same 4 pre-existing failures (promise dedup, send-registration-link).
+
+## Open (needs Dustin / not done)
+- [ ] Turn on Telnyx auto-recharge (2nd out-of-funds outage).
+- [ ] Review the 33 wrongly opted-out tenant-3 leads before re-subscribing or contacting
+      (their reply text was never stored; a couple answered a "don't want to keep
+      bothering you" text). Query: app `opt_out_method='STOP'` rows whose number prefix is
+      not in `/v2/messaging_optouts` (Telnyx masks the last 4 digits).
+- [ ] Inbound processing isn't idempotent on retry, and a 4xx send rejection 500s the
+      worker (100 attempts, hourly). Dedup on `external_message_id`; defer on
+      `send_rejected` like the drip/follow-up path (09-04).
+- [ ] ~88 duplicate rows in conversation 7529 (cleanup = delete, needs OK).
+- [ ] Drip enrollment 985 (tenant 3): `MultipleResultsFound` in `advance_step`, 23+ retries.
+
+---
+
 # Feature: auto-mark leads "Registered" when they register in Jackrabbit (tenant 3 request, 2026-10-11)
 
 ## Problem

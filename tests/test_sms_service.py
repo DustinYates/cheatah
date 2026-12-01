@@ -102,3 +102,28 @@ async def test_sms_service_format_response():
         assert len(emoji_reply) > SmsService.MAX_SMS_LENGTH_LONG_UCS2
         ucs2 = sms_service._format_sms_response(emoji_reply)
         assert len(ucs2) <= SmsService.MAX_SMS_LENGTH_LONG_UCS2 and ucs2.endswith("fun.")
+
+
+class _PastComplianceGate(Exception):
+    """Raised by the business-hours check: proves a message got past compliance."""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("message", ["Yes", "START", "Weekends"])
+async def test_opt_in_word_or_answer_reaches_the_reply_path(sms_service, message):
+    """A bare "Yes" answers the AI's question; it must not be swallowed as an opt-in
+    (the canned opt-in reply was never sent), and "Weekends" must not opt out."""
+    sms_service._is_business_hours = AsyncMock(side_effect=_PastComplianceGate)
+    with patch('app.domain.services.sms_service.DncService') as MockDnc, \
+         patch('app.domain.services.sms_service.OptInService') as MockOptInService:
+        MockDnc.return_value.is_blocked = AsyncMock(return_value=False)
+        opt = MockOptInService.return_value
+        opt.is_opted_in = AsyncMock(return_value=True)
+        opt.opt_in = AsyncMock()
+        opt.opt_out = AsyncMock()
+
+        with pytest.raises(_PastComplianceGate):
+            await sms_service.process_inbound_sms(
+                tenant_id=3, phone_number="+1234567890", message_body=message,
+            )
+        opt.opt_out.assert_not_called()

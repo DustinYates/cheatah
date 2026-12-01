@@ -163,17 +163,16 @@ class SmsService:
                 opt_in_status_changed=True,
             )
 
-        # Handle START/opt-in keyword - ensure opted in and continue
+        # Handle START/opt-in keyword - record it, then let the message reach the AI.
+        # Never return here: "Yes" is the usual answer to "want the registration
+        # link?", and this early return swallowed it (the canned reply was never
+        # sent). The auto opt-in above has already re-subscribed the sender.
         if compliance_result.action == "opt_in":
             try:
                 await opt_in_service.opt_in(tenant_id, phone_number, method="START")
                 logger.info(f"Opt-in via START - tenant_id={tenant_id}, phone={phone_number}")
             except Exception as e:
                 logger.warning(f"Opt-in failed: {e}")
-            return SmsResult(
-                response_message=compliance_result.response_message,
-                opt_in_status_changed=True,
-            )
 
         # Handle HELP keyword (return immediately, no LLM)
         if compliance_result.action == "help":

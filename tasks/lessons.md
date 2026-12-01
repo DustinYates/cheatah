@@ -153,3 +153,23 @@ customer got and nothing flagged it.
 4. Know who answers each channel per tenant: `messages.metadata->>'source'`
    (`telnyx_ai_assistant` = Telnyx replied, NULL = our app). A change in that mix is a
    product-behaviour change even with zero prompt edits.
+
+## Keyword matching by substring unsubscribed parents who said "Weekends" (2026-12-01)
+
+**Symptom:** Inbound texts in Telnyx with no row in `messages`. Not dropped: the compliance
+handler classified them as STOP/START and returned early (never stored, never answered).
+
+**Root cause:** `any(k in message_lower for k in STOP_KEYWORDS)` is a SUBSTRING test.
+"end" is inside "weekends", "send", "attend"; "quit" inside "quite"; "start"/"yes" inside
+any sentence. 33 tenant-3 leads were opted out and drip-cancelled since 08-26 (the day our
+app took over SMS from the Telnyx assistant, so the bug had never run before).
+
+**Rules:**
+1. SMS keywords match the WHOLE message (trimmed, case- and punctuation-insensitive), never
+   a substring. Sentence-form intent belongs in an explicit phrase list (DNC_PHRASES).
+2. Keyword tests need NEGATIVE cases from real traffic ("Weekends", "send me info"); the
+   old suite only had exact keywords + one sentence that happened to contain none.
+3. An early return that "responds" must actually send, or not swallow the message. The
+   opt-in branch returned a reply nobody sent, so "Yes" vanished.
+4. Cross-check app opt-outs against Telnyx `/v2/messaging_optouts`: a genuine STOP shows up
+   in both. Telnyx MASKS the last 4 digits there, so match by prefix.

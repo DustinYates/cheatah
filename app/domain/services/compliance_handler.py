@@ -1,6 +1,7 @@
 """Compliance handler for SMS hard rules (STOP, HELP, DNC, etc.)."""
 
 import re
+import string
 from dataclasses import dataclass
 from typing import Literal
 
@@ -81,6 +82,18 @@ class ComplianceHandler:
                 return True
         return False
 
+    @staticmethod
+    def _keyword(message: str) -> str:
+        """Reduce a message to the form a keyword must match: " Stop. " -> "stop".
+
+        A keyword counts only when it IS the whole message (the carrier/CTIA rule
+        Telnyx applies), never as a substring: "end" is inside "Weekends", "send"
+        and "attend", and substring matching unsubscribed parents who answered
+        "Weekends" (33 tenant-3 opt-outs, 2026-08-26..11-30). Natural-language
+        opt-outs ("stop texting me") are caught by DNC_PHRASES, which run first.
+        """
+        return message.lower().strip(string.punctuation + string.whitespace)
+
     def check_compliance(self, message: str) -> ComplianceResult:
         """Check message for compliance keywords.
 
@@ -96,7 +109,7 @@ class ComplianceHandler:
         Returns:
             ComplianceResult with action and response
         """
-        message_lower = message.strip().lower()
+        keyword = self._keyword(message)
 
         # Check DNC phrases FIRST (highest priority - blocks all communication)
         if self._is_dnc_request(message):
@@ -110,7 +123,7 @@ class ComplianceHandler:
             )
 
         # Check STOP keywords (SMS opt-out only)
-        if any(keyword in message_lower for keyword in self.STOP_KEYWORDS):
+        if keyword in self.STOP_KEYWORDS:
             return ComplianceResult(
                 is_compliant=False,
                 action="stop",
@@ -121,7 +134,7 @@ class ComplianceHandler:
             )
         
         # Check HELP keywords
-        if any(keyword in message_lower for keyword in self.HELP_KEYWORDS):
+        if keyword in self.HELP_KEYWORDS:
             return ComplianceResult(
                 is_compliant=True,
                 action="help",
@@ -132,7 +145,7 @@ class ComplianceHandler:
             )
         
         # Check OPT-IN keywords
-        if any(keyword in message_lower for keyword in self.OPT_IN_KEYWORDS):
+        if keyword in self.OPT_IN_KEYWORDS:
             return ComplianceResult(
                 is_compliant=True,
                 action="opt_in",
@@ -153,10 +166,9 @@ class ComplianceHandler:
             message: User message text
             
         Returns:
-            True if STOP keyword found
+            True if the message is a STOP keyword
         """
-        message_lower = message.strip().lower()
-        return any(keyword in message_lower for keyword in self.STOP_KEYWORDS)
+        return self._keyword(message) in self.STOP_KEYWORDS
 
     def is_help_keyword(self, message: str) -> bool:
         """Check if message contains HELP keyword.
@@ -165,10 +177,9 @@ class ComplianceHandler:
             message: User message text
 
         Returns:
-            True if HELP keyword found
+            True if the message is a HELP keyword
         """
-        message_lower = message.strip().lower()
-        return any(keyword in message_lower for keyword in self.HELP_KEYWORDS)
+        return self._keyword(message) in self.HELP_KEYWORDS
 
     def is_dnc_request(self, message: str) -> bool:
         """Check if message is a Do Not Contact request.

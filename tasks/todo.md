@@ -40,12 +40,20 @@
       Retries still happen (a later top-up lets the reply out), they just leave no debris.
       Unsent replies (burst-blocked, no provider) are no longer stored either.
       Tests: `tests/test_sms_inbound_retry.py` (5; 4 fail on the old code).
-- [ ] ~88 duplicate rows in conversation 7529 (cleanup = delete, needs OK).
+- [x] Conversation 7529 cleaned (owner asked): deleted 87 rows = 43 repeated inbound copies
+      (kept the first row per `external_message_id`) + 44 replies Telnyx rejected (403/20012).
+      Kept 7: the parent's 4 texts + the 3 replies Cloud Run logs show Telnyx accepting
+      (14:22:43, 14:26:00, 22:23:04 UTC; rows 35866/35868/35970). No FKs/triggers on
+      `messages`; next seq = max+1 so gaps are harmless. Backup of the 87 full rows:
+      `~/convopro_backups/messages_conv_7529_retry_dupes_2026-12-01.json` (opt-in twins
+      backup copied there too). Class check: no other conversation has a repeated
+      `external_message_id` (every SMS inbound since 09-01 carries one; Aug has 15 without,
+      only cluster = conv 6707 "Test" x12 on cutover day 08-26, left alone).
 - [x] Drip enrollment 985 (tenant 3): `MultipleResultsFound` in `advance_step`, 23+ retries.
       Cause: duplicate `sms_opt_ins` rows from a check-then-insert race (drip + follow-up
       opting in the same email lead ~50 ms apart; 2 phones, 4 rows, 09-13/09-15, states
       agreed). Owner OK'd the full fix: deleted the newer twin of each (ids 2106, 2114;
-      backup JSON in the session scratchpad), created `uq_sms_opt_ins_tenant_phone` on prod
+      backup JSON in `~/convopro_backups/`), created `uq_sms_opt_ins_tenant_phone` on prod
       by hand (CONCURRENTLY, `indisvalid` true), `OptInService` now upserts (ON CONFLICT),
       idempotent migration `add_sms_opt_ins_unique_phone` for other DBs. Verified the upsert
       against prod's schema in a rolled-back transaction. Deployed rev
